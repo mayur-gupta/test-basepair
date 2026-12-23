@@ -50,7 +50,7 @@ Other commands:
 | --- | --- |
 | `npm run dev` | Same app with hot reload for the UI and auto-restart for the server |
 | `npm test` | Engine, scheduler, storage, validation and HTTP API tests (Node's built-in test runner) |
-| `npm run test:e2e` | Browser tests (Playwright). They start their own server on port 3199 with throwaway data. First time: `npx playwright install chromium` |
+| `npm run test:e2e` | Browser tests (Playwright). They start their own server on port 3199 (set `E2E_PORT` to use another) with throwaway data. First time: `npx playwright install chromium` |
 | `npm run typecheck` | TypeScript check of server, shared code, tests and UI |
 
 Settings are environment variables: `PORT` (default 3000), `HOST` (default `127.0.0.1`, so the app is reachable from this machine only), `DATA_DIR` (default `./data`), `MAX_CONCURRENT_TASKS` (default 4), `SECRETS_KEY` (optional; see Secrets below), `ALLOWED_HOSTS` (optional; see "Local only, no login" below). To start from scratch, stop the server and delete `./data`.
