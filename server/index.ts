@@ -38,6 +38,29 @@ if (!Number.isInteger(maxConcurrentTasks) || maxConcurrentTasks < 1) {
   process.exit(1);
 }
 
+// Opened only on this machine (the default), the API answers only to this
+// machine's names. HOST=0.0.0.0 opens it to the network under any name, unless
+// ALLOWED_HOSTS (comma-separated) says which names it may be reached by.
+const LOCAL_NAMES = ['localhost', '127.0.0.1', '[::1]'];
+// An entry may be written as it is typed in a browser ("https://runner.example:8443");
+// only the name counts.
+const extraHosts = (process.env.ALLOWED_HOSTS ?? '')
+  .split(',')
+  .map((entry) => entry.trim())
+  .filter(Boolean)
+  .map((entry) => {
+    try {
+      const name = new URL(entry.includes('://') ? entry : `http://${entry}`).hostname.toLowerCase();
+      if (name) return name;
+    } catch {
+      // Reported below.
+    }
+    console.error(`ALLOWED_HOSTS: "${entry}" is not a host name. Use names separated by commas, e.g. ALLOWED_HOSTS=runner.example,10.0.0.5`);
+    return process.exit(1);
+  });
+const localOnly = ['localhost', '127.0.0.1', '::1'].includes(host);
+const allowedHosts = localOnly || extraHosts.length > 0 ? [...LOCAL_NAMES, ...extraHosts] : undefined;
+
 mkdirSync(dataDir, { recursive: true });
 
 // Two servers on one database would each think the other's running tasks were
@@ -68,14 +91,21 @@ const releaseLock = () => {
   }
 };
 process.on('exit', releaseLock);
-const store = new Store(join(dataDir, 'pipelines.db'));
+const store = (() => {
+  try {
+    return new Store(join(dataDir, 'pipelines.db'));
+  } catch (err) {
+    console.error(`Could not open the data in ${dataDir}: ${(err as Error).message}`);
+    return process.exit(1);
+  }
+})();
 const seeded = seedExamples(store);
 
 const secrets = new Secrets(store, loadKey(dataDir));
 const engine = new Engine(store, defaultHandlers, { maxConcurrentTasks, resolveSecret: (name) => secrets.resolve(name) });
 const hub = new EventHub();
 const scheduler = new Scheduler(store, engine, (pipeline) => hub.send({ type: 'pipeline.updated', pipeline }));
-const app = createApp(store, engine, hub, scheduler, secrets);
+const app = createApp(store, engine, hub, scheduler, secrets, { allowedHosts });
 
 if (dev) {
   // One process and one port in development too: Vite runs as middleware.
@@ -91,7 +121,7 @@ if (dev) {
   const { default: express } = await import('express');
   app.use(express.static(dist));
   // Client-side routes (/runs/abc) all load the same page.
-  app.use((req, res, next) => (req.method === 'GET' ? res.sendFile(join(dist, 'index.html')) : next()));
+  app.use((req, res, next) => (req.method === 'GET' || req.method === 'HEAD' ? res.sendFile(join(dist, 'index.html')) : next()));
 }
 
 const server = app.listen(port, host, () => {

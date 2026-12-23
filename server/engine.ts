@@ -36,6 +36,68 @@ type AttemptResult =
   | { ok: false; error: string; final?: boolean };
 
 const REDACTED = '••••••';
+const ERROR_LIMIT = 2000;
+
+/**
+ * The ways one character of a secret can come back: as it is, as JSON writes
+ * it (\" or \n), and percent-encoded as a URL writes it (%22 or %0A, or "+"
+ * for a space). Which characters a URL encodes depends on where in the URL
+ * they are, so a secret is matched with each character in any of these ways.
+ * Longest first, so "%25" is not read as a bare "%".
+ */
+function characterForms(character: string): string[] {
+  const percent = [...Buffer.from(character, 'utf8')].map((byte) => `%${byte.toString(16).padStart(2, '0')}`).join('');
+  const forms = new Set([character, JSON.stringify(character).slice(1, -1), percent, percent.toUpperCase()]);
+  if (character === ' ') forms.add('+');
+  return [...forms].sort((a, b) => b.length - a.length);
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Where the start of a secret begins if the text ends partway through one,
+ * or -1. The earliest such place, so that as much as possible is hidden.
+ */
+function cutSecretStart(text: string, forms: string[][]): number {
+  const longest = forms.reduce((sum, options) => sum + options[0].length, 0);
+  for (let start = Math.max(0, text.length - longest); start < text.length; start++) {
+    let position = start;
+    for (const options of forms) {
+      const written = options.find((form) => text.startsWith(form, position));
+      if (written) {
+        position += written.length;
+      } else {
+        // The cut may fall inside one character's encoding ("%2" of "%22").
+        const rest = text.slice(position);
+        if (rest && options.some((form) => form.startsWith(rest))) position = text.length;
+        break;
+      }
+      if (position >= text.length) break;
+    }
+    if (position >= text.length) return start;
+  }
+  return -1;
+}
+
+/**
+ * Blanks out secret values, however their characters were written (see
+ * `characterForms`). With `cutOff`, the text was shortened and may end
+ * partway through a secret, so the start of one at the very end goes too.
+ */
+export function redactSecrets(text: string, secrets: Iterable<string>, cutOff = false): string {
+  // Longest first, so a secret that contains another is hidden whole.
+  const all = [...secrets].filter(Boolean).sort((a, b) => b.length - a.length).map((secret) => [...secret].map(characterForms));
+  for (const forms of all) {
+    const pattern = forms.map((options) => `(?:${options.map(escapeRegExp).join('|')})`).join('');
+    text = text.replace(new RegExp(pattern, 'g'), REDACTED);
+  }
+  if (!cutOff) return text;
+  for (const forms of all) {
+    const start = cutSecretStart(text, forms);
+    if (start >= 0) return text.slice(0, start) + REDACTED;
+  }
+  return text;
+}
 
 const UNMET: Partial<Record<TaskRun['status'], string>> = {
   failed: 'failed',
@@ -262,7 +324,7 @@ export class Engine {
       // Still refuse to leave the task stuck in "running".
       console.error(`internal error while executing ${key}`, err);
       try {
-        finish('failed', { error: `Internal error: ${describe(err)}` });
+        finish('failed', { error: `Internal error: ${describe(err)}`.slice(0, ERROR_LIMIT) });
       } catch (storeErr) {
         console.error(`could not record failure of ${key}`, storeErr);
       }
@@ -302,16 +364,13 @@ export class Engine {
     // that were inserted must never be stored, so anything the task reports
     // back has them blanked out.
     const secretsUsed = new Set<string>();
-    const redact = (text: string) => {
-      for (const secret of secretsUsed) if (secret) text = text.replaceAll(secret, REDACTED);
-      return text;
-    };
+    const redact = (text: string, cutOff = false) => redactSecrets(text, secretsUsed, cutOff);
     let config: TaskRun['config'];
     try {
       config = renderValue(task.config, this.scopeFor(runId), secretsUsed);
     } catch (err) {
       const reason = err instanceof ExpressionError ? err.message : describe(err);
-      return { ok: false, error: redact(reason), final: true };
+      return { ok: false, error: redact(reason).slice(0, ERROR_LIMIT), final: true };
     }
 
     const timeout = AbortSignal.timeout(task.timeoutMs);
@@ -326,17 +385,19 @@ export class Engine {
     });
 
     try {
-      const returned = await Promise.race([Promise.resolve().then(() => handler(config, { signal, attempt })), aborted]);
+      const returned = await Promise.race([Promise.resolve().then(() => handler(config, { signal, attempt, redact })), aborted]);
       const summary = typeof returned === 'string' ? returned : returned ? returned.summary : null;
       const result = returned && typeof returned === 'object' ? returned.result : null;
       return {
         ok: true,
         output: summary === null ? null : redact(summary).slice(0, 2000),
-        result: result === null ? null : redact(result).slice(0, RESULT_LIMIT_BYTES),
+        // Room for the mark that replaces a secret cut off at the size limit.
+        result: result === null ? null : redact(result).slice(0, RESULT_LIMIT_BYTES + REDACTED.length),
       };
     } catch (err) {
       if (timeout.aborted && !cancel.aborted) return { ok: false, error: `Timed out after ${task.timeoutMs} ms.` };
-      return { ok: false, error: redact(describe(err)) };
+      // Redact first: shortening first could cut a secret in two and leave half.
+      return { ok: false, error: redact(describe(err)).slice(0, ERROR_LIMIT) };
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -344,8 +405,8 @@ export class Engine {
 }
 
 function describe(err: unknown): string {
-  // (callers redact secrets from the returned text)
+  // Callers redact secrets from the returned text, then shorten it.
   const message = err instanceof Error ? err.message || err.name : String(err);
   const cause = err instanceof Error && err.cause instanceof Error ? ` (${err.cause.message})` : '';
-  return `${message}${cause}`.slice(0, 2000);
+  return `${message}${cause}`;
 }

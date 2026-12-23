@@ -28,7 +28,7 @@ Other commands:
 | `npm test` | Engine, scheduler, storage, validation and HTTP API tests (Node's built-in test runner) |
 | `npm run typecheck` | TypeScript check of server, shared code, tests and UI |
 
-Settings are environment variables: `PORT` (default 3000), `HOST` (default `127.0.0.1`, so the app is reachable from this machine only), `DATA_DIR` (default `./data`), `MAX_CONCURRENT_TASKS` (default 4), `SECRETS_KEY` (optional; see Secrets below). To start from scratch, stop the server and delete `./data`.
+Settings are environment variables: `PORT` (default 3000), `HOST` (default `127.0.0.1`, so the app is reachable from this machine only), `DATA_DIR` (default `./data`), `MAX_CONCURRENT_TASKS` (default 4), `SECRETS_KEY` (optional; see Secrets below), `ALLOWED_HOSTS` (optional; see "Local only, no login" below). To start from scratch, stop the server and delete `./data`.
 
 One server per data folder: a second copy pointed at the same folder refuses to start. To run two side by side, give each its own, e.g. `DATA_DIR=./data2 PORT=3001 npm start`.
 
@@ -178,9 +178,9 @@ Creating a pipeline:
 
 **Expressions are substitution, not a language.** There are lookups and one `| json` filter; no arithmetic, conditions or loops. Only HTTP tasks produce output, text responses are passed whole, and a response over 64 KB is cut off, which breaks JSON field lookups on it. Values are inserted as written, so building a URL from data means the data must already be safe for a URL.
 
-**Secret redaction is exact-match.** The stored value is removed from what a task reports, but a service that echoes it back transformed (base64, as in Basic auth, or URL-encoded) would not be caught. Secrets are shared by all pipelines.
+**Secret redaction matches known forms only.** The stored value is removed from what a task reports whether it comes back as typed, JSON-escaped or percent-encoded as in a URL (in any mix), and where a response or error excerpt is cut short, the start of a secret left at the cut is removed too. A service that echoes it back in another form (base64, as in Basic auth, or hashed) would not be caught. Secrets are shared by all pipelines.
 
-**A webhook address is its own password.** There is no signature check or sender allow-list; anyone holding the address can start runs, which is why it can be replaced. Calls are not rate-limited and each one queues a run. Because the server listens on this machine only by default, other systems can reach the webhook only if `HOST` is changed.
+**A webhook address is its own password.** There is no signature check or sender allow-list; anyone holding the address can start runs, which is why it can be replaced. Calls are not rate-limited and each one queues a run. Because the server listens on this machine only by default, other systems can reach the webhook only if `HOST` is changed or a tunnel forwards to it; webhook calls are accepted under any host name for that reason.
 
 **Fixed failure policy.** A failure stops its own branch and nothing else. There is no fail-fast option and no "run even if upstream failed" for cleanup tasks.
 
@@ -191,6 +191,8 @@ Creating a pipeline:
 **Edits are not versioned.** Saving replaces the definition. Past runs stay correct because they carry their own copy of the graph, but there is no history of what the pipeline used to be and no undo.
 
 **Local only, no login.** The server listens on 127.0.0.1 by default because anyone who can reach it can create pipelines, and an HTTP task makes the server call any URL, including addresses only it can reach. Setting `HOST=0.0.0.0` exposes it to the network; do that only on a network you trust. A hosted version would need accounts and an allow-list for HTTP task targets.
+
+With no login, the browser is what keeps other websites away from the API, so the server closes the two gaps a browser leaves. It answers only to `localhost`, `127.0.0.1` and `[::1]` (plus any names in `ALLOWED_HOSTS`, comma-separated), which stops a website whose name has been re-pointed at this machine (DNS rebinding). And it refuses any change that a browser says came from another site. With `HOST=0.0.0.0` and no `ALLOWED_HOSTS` it answers to any name. Webhook addresses are exempt from both checks.
 
 **The single-server check uses a lock file holding the process id.** It clears itself after a crash, but in the rare case that the operating system has given the old id to an unrelated program, the app will refuse to start until `data/server.lock` is deleted.
 
@@ -204,6 +206,6 @@ Creating a pipeline:
 
 **No accounts.** "My pipelines" is everything in this instance.
 
-**Tests cover the server, not the UI** (apart from the rules that keep the run history list current, which are plain functions). The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, and the API over real HTTP (every endpoint except the event stream). Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
+**Tests cover the server, not the UI** (apart from the rules that keep the run history list current, which are plain functions). The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, the API over real HTTP (every endpoint except the event stream), and which callers the API refuses. Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
 
 **The graph view is a simple layered layout.** It orders nodes to reduce crossings and routes long edges around boxes, but it will not untangle a large dense graph, and there is no zoom or pan.

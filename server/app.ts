@@ -19,7 +19,7 @@ export class EventHub {
     setInterval(() => this.write(': ping\n\n'), heartbeatMs).unref();
   }
 
-  attach(req: Request, res: Response): void {
+  attach(_req: Request, res: Response): void {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
@@ -28,7 +28,7 @@ export class EventHub {
     });
     res.write('retry: 2000\n\n');
     this.clients.add(res);
-    req.on('close', () => this.clients.delete(res));
+    res.on('close', () => this.clients.delete(res));
   }
 
   send(event: ServerEvent): void {
@@ -41,7 +41,50 @@ export class EventHub {
   }
 
   private write(chunk: string): void {
-    for (const res of this.clients) res.write(chunk);
+    for (const res of this.clients) {
+      // A browser that has stopped reading would have every later event held
+      // in memory for it. Drop it instead: when it reconnects it loads the
+      // current state again, which is all the missed events would have told it.
+      if (res.writableLength > MAX_UNSENT_BYTES) {
+        this.clients.delete(res);
+        res.destroy();
+      } else {
+        res.write(chunk);
+      }
+    }
+  }
+}
+
+/** How much one browser may leave unread before its event stream is closed. */
+const MAX_UNSENT_BYTES = 8 * 1024 * 1024;
+
+export interface AppOptions {
+  /**
+   * Host names the API answers to (as in the address bar, without the port).
+   * Leave out to answer to any name, which is only right when the server was
+   * deliberately opened to a network.
+   */
+  allowedHosts?: string[];
+}
+
+const READ_ONLY_METHODS = ['GET', 'HEAD', 'OPTIONS'];
+
+/** The name part of a Host header: "localhost" for "localhost:3000". Empty if it is not a valid one. */
+function hostName(host: string | undefined): string {
+  try {
+    return host ? new URL(`http://${host}`).hostname.toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Whether a browser's Origin header names the address this request was sent to. */
+function isSameOrigin(origin: string, host: string | undefined): boolean {
+  try {
+    return !!host && new URL(origin).host.toLowerCase() === host.toLowerCase();
+  } catch {
+    // "null" (a sandboxed page or a local file) and anything unreadable.
+    return false;
   }
 }
 
@@ -54,9 +97,16 @@ const WEBHOOK_TOO_LARGE = `The payload is too large (${WEBHOOK_BODY_LIMIT / 1024
 const JSON_BODY_LIMIT = '1mb';
 const SERVER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
-export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler: Scheduler, secrets: Secrets) {
+export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler: Scheduler, secrets: Secrets, options: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // No other site may show this app inside a frame and trick clicks out of it.
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
   const fail = (res: Response, status: number, error: string, details?: string[]) => {
@@ -67,6 +117,30 @@ export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler
   engine.onRunChanged((run, previousStatus) => hub.send({ type: 'run', run, previousStatus }));
 
   const api = express.Router();
+
+  // The API has no login, so the browser is what keeps other websites out of
+  // it, and two requests get past the browser's own rules:
+  // - a site whose name is re-pointed at this machine ("DNS rebinding") looks
+  //   like the same site to the browser, but still sends its own name as Host;
+  // - a plain form post from another site needs no permission, but says where
+  //   it came from in Origin.
+  // Webhooks are exempt: they are meant to be called from elsewhere, and the
+  // token in their address is what protects them.
+  api.use((req, res, next) => {
+    if (req.path.startsWith('/hooks/')) return next();
+    if (options.allowedHosts && !options.allowedHosts.includes(hostName(req.headers.host))) {
+      return fail(
+        res,
+        403,
+        `This server does not answer to "${req.headers.host ?? ''}". Open it as localhost, or list the name in ALLOWED_HOSTS when starting it.`,
+      );
+    }
+    const origin = req.headers.origin;
+    if (origin && !READ_ONLY_METHODS.includes(req.method) && !isSameOrigin(origin, req.headers.host)) {
+      return fail(res, 403, 'Requests from other websites are not accepted.');
+    }
+    next();
+  });
 
   api.get('/events', (req, res) => hub.attach(req, res));
 

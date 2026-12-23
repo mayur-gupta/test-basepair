@@ -7,7 +7,7 @@
 // overwrite a terminal state.
 
 import { randomBytes } from 'node:crypto';
-import type { DatabaseSync as Database, SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync as Database, SQLInputValue, StatementSync } from 'node:sqlite';
 import type {
   Pipeline,
   PipelineListItem,
@@ -135,12 +135,22 @@ export class Store {
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-    this.migrate();
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      this.migrate();
+    } catch (err) {
+      // Do not keep the file open (and, on Windows, locked) when it cannot be used.
+      this.statements.clear();
+      this.db.close();
+      throw err;
+    }
   }
 
   private migrate(): void {
     const applied = Number(this.get('PRAGMA user_version')!.user_version);
+    if (applied > MIGRATIONS.length) {
+      throw new Error('This data was written by a newer version of Pipeline Runner. Update the app, or start it with another data folder (DATA_DIR).');
+    }
     MIGRATIONS.slice(applied).forEach((sql, i) => {
       this.transaction(() => {
         this.db.exec(sql);
@@ -150,20 +160,33 @@ export class Store {
   }
 
   close(): void {
+    this.statements.clear();
     this.db.close();
   }
 
+  private statements = new Map<string, StatementSync>();
+
+  /** Compiles each distinct statement once; the same few run thousands of times. */
+  private prepare(sql: string): StatementSync {
+    let statement = this.statements.get(sql);
+    if (!statement) {
+      statement = this.db.prepare(sql);
+      this.statements.set(sql, statement);
+    }
+    return statement;
+  }
+
   private all(sql: string, ...params: SQLInputValue[]): Row[] {
-    return this.db.prepare(sql).all(...params) as Row[];
+    return this.prepare(sql).all(...params) as Row[];
   }
 
   private get(sql: string, ...params: SQLInputValue[]): Row | undefined {
-    return this.db.prepare(sql).get(...params) as Row | undefined;
+    return this.prepare(sql).get(...params) as Row | undefined;
   }
 
   /** Runs a statement and reports whether it changed any row. */
   private run(sql: string, ...params: SQLInputValue[]): boolean {
-    return Number(this.db.prepare(sql).run(...params).changes) > 0;
+    return Number(this.prepare(sql).run(...params).changes) > 0;
   }
 
   private depth = 0;
@@ -178,7 +201,12 @@ export class Store {
       this.db.exec('COMMIT');
       return result;
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // SQLite had already rolled back by itself (disk full, I/O error).
+        // The error that matters is the one that caused it.
+      }
       throw err;
     } finally {
       this.depth--;
@@ -538,9 +566,11 @@ export class Store {
   // ---- attempt log ------------------------------------------------------
 
   beginAttempt(runId: string, taskId: string, now: number): number {
-    const result = this.db
-      .prepare("INSERT INTO task_attempts (run_id, task_id, status, started_at) VALUES (?, ?, 'running', ?)")
-      .run(runId, taskId, now);
+    const result = this.prepare("INSERT INTO task_attempts (run_id, task_id, status, started_at) VALUES (?, ?, 'running', ?)").run(
+      runId,
+      taskId,
+      now,
+    );
     return Number(result.lastInsertRowid);
   }
 
@@ -573,14 +603,12 @@ export class Store {
            AND run_id IN (SELECT id FROM runs WHERE cancel_requested = 1 AND status IN ('queued', 'running'))`,
         now,
       );
-      const result = this.db
-        .prepare(
-          `UPDATE task_runs
-           SET status = 'pending', attempts = MAX(attempts - 1, 0),
-               error = 'Interrupted by a server restart; re-queued.'
-           WHERE status = 'running'`,
-        )
-        .run();
+      const result = this.prepare(
+        `UPDATE task_runs
+         SET status = 'pending', attempts = MAX(attempts - 1, 0),
+             error = 'Interrupted by a server restart; re-queued.'
+         WHERE status = 'running'`,
+      ).run();
       return Number(result.changes);
     });
   }

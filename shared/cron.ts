@@ -72,7 +72,7 @@ function parseField(text: string, field: Field): Set<number> {
     } else {
       from = parseNumber(range, field);
       // "5/15" means "from 5, every 15".
-      to = stepText === undefined ? from : field.max;
+      to = stepText === undefined ? from : lastValue(field);
     }
     for (let v = from; v <= to; v += step) values.add(field.name === 'day of week' ? v % 7 : v);
   }

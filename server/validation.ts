@@ -39,7 +39,13 @@ const httpConfig = z
     url: urlTemplate,
     method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
     headers: z
-      .record(z.string(), z.string().max(4000, 'A header value is too long.'))
+      .record(
+        z.string(),
+        z
+          .string()
+          .max(4000, 'A header value is too long.')
+          .regex(/^[^\r\n\0]*$/, 'A header value is a single line.'),
+      )
       .default({})
       .refine((headers) => Object.keys(headers).length <= 50, 'At most 50 headers.')
       .refine((headers) => Object.keys(headers).every((name) => HEADER_NAME.test(name)), 'Header names may not contain spaces or colons.'),

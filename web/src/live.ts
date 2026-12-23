@@ -11,6 +11,7 @@ let connection: Connection = { connected: false, generation: 0 };
 const connectionListeners = new Set<() => void>();
 const eventListeners = new Set<(event: ServerEvent) => void>();
 let source: EventSource | null = null;
+const RETRY_AFTER_MS = 2000;
 
 function setConnection(next: Connection) {
   connection = next;
@@ -19,15 +20,25 @@ function setConnection(next: Connection) {
 
 function ensureConnected() {
   if (source) return;
-  source = new EventSource('/api/events');
+  const stream = new EventSource('/api/events');
+  source = stream;
   // Fires on the first connect and again after every automatic reconnect.
   // Bumping `generation` makes mounted pages refetch, which covers any
   // events missed while the stream was down.
-  source.onopen = () => setConnection({ connected: true, generation: connection.generation + 1 });
-  source.onerror = () => {
+  stream.onopen = () => setConnection({ connected: true, generation: connection.generation + 1 });
+  stream.onerror = () => {
     if (connection.connected) setConnection({ ...connection, connected: false });
+    // After a dropped connection the browser tries again by itself. After an
+    // error answer (the server refusing, or something in between answering
+    // for it) it gives up for good, so start a new stream ourselves.
+    if (stream.readyState === EventSource.CLOSED && source === stream) {
+      source = null;
+      setTimeout(() => {
+        if (connectionListeners.size > 0) ensureConnected();
+      }, RETRY_AFTER_MS);
+    }
   };
-  source.onmessage = (message) => {
+  stream.onmessage = (message) => {
     const event = JSON.parse(message.data) as ServerEvent;
     eventListeners.forEach((l) => l(event));
   };

@@ -9,6 +9,12 @@ export interface TaskContext {
   signal: AbortSignal;
   /** 1-based attempt number. */
   attempt: number;
+  /**
+   * Blanks out the secrets this task was given. Call it before shortening
+   * text that will be reported, and pass `cutOff` for text that was already
+   * cut short, so that no part of a secret is left behind.
+   */
+  redact?: (text: string, cutOff?: boolean) => string;
 }
 
 /**
@@ -64,14 +70,15 @@ async function readCapped(response: Response, limit: number): Promise<{ text: st
     chunks.push(value);
     bytes += value.length;
   }
-  return { text: new TextDecoder().decode(Buffer.concat(chunks)), bytes, truncated };
+  // `stream` leaves out a character that the limit cut in half.
+  return { text: new TextDecoder().decode(Buffer.concat(chunks), { stream: truncated }), bytes, truncated };
 }
 
 /**
  * Makes an HTTP request. Fails on a network error or an unexpected status
  * (by default anything outside 2xx). The response body becomes the result.
  */
-const http: TaskHandler = async (config: HttpConfig, { signal }) => {
+const http: TaskHandler = async (config: HttpConfig, { signal, redact = (text) => text }) => {
   // Expressions are filled in by now, so the address is checked again here.
   if (!/^https?:\/\//i.test(config.url) || !URL.canParse(config.url)) {
     throw new Error(`"${config.url}" is not an http(s) address.`);
@@ -84,7 +91,8 @@ const http: TaskHandler = async (config: HttpConfig, { signal }) => {
   }
 
   const response = await fetch(config.url, { method: config.method, headers, body, signal });
-  const { text, bytes, truncated } = await readCapped(response, RESULT_LIMIT_BYTES);
+  const { text: received, bytes, truncated } = await readCapped(response, RESULT_LIMIT_BYTES);
+  const text = redact(received, truncated);
   const status = `${response.status} ${response.statusText}`.trim();
   const expected = config.expectedStatus ?? [];
   if (expected.length > 0 ? !expected.includes(response.status) : !response.ok) {
