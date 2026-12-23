@@ -1,6 +1,30 @@
 # Pipeline Runner
 
+[![CI](https://github.com/mayur-gupta/test-basepair/actions/workflows/ci.yml/badge.svg)](https://github.com/mayur-gupta/test-basepair/actions/workflows/ci.yml)
+
 A small workflow automation system. A pipeline is a directed graph of tasks; you define it, queue it, and watch it run. Tasks start as soon as everything they depend on has succeeded, independent tasks run concurrently, and the UI updates live.
+
+![A run in progress: three extracts running side by side, later tasks waiting](docs/run-in-progress.png)
+
+## The brief, and where each part is met
+
+| The brief asks for | Where it is |
+| --- | --- |
+| Define a pipeline: a name, its tasks, and which depend on which | **New pipeline** form with a live preview of the graph. Cycles, duplicate ids and unknown dependencies are refused with a specific message, in the form and again by the API (`server/validation.ts`, `shared/dag.ts`). |
+| Queue it; tasks run in the right order, independent ones concurrently | `server/engine.ts`. A task starts when everything it depends on has succeeded; tasks with nothing between them start in the same pass, up to 4 at once. Runs are served oldest first. |
+| A list of pipelines with the status of each at a glance | The home page: latest run status, progress, and a strip of the last 14 runs per pipeline. |
+| Trigger a run from the UI | **Run** on the list and on each pipeline's page. |
+| Inspect a run: each task's state, when it ran, how long it took, what went wrong | The run page: graph coloured by state, a timeline, and a table with attempts, start, finish, duration and the error or skip reason. |
+| A task failure must not silently corrupt the pipeline state | See [Failure handling](#failure-handling). The failed task keeps its error, everything downstream is marked skipped with the reason, unrelated branches finish, and the run ends as failed. Every state change is a guarded write, so a late or duplicate result cannot overwrite a finished task. |
+| The UI stays current without a manual refresh | One server-sent-events stream per tab (`web/src/live.ts`). After a dropped connection the page reconnects and reloads what it missed. A browser test asserts a run goes from running to succeeded with no reload. |
+| Everything runs locally from a single command | `npm start` (or `docker compose up --build`). |
+| A README covering how to run it and the tradeoffs | This file; see [Tradeoffs](#tradeoffs) and [What I would do next](#what-i-would-do-next). |
+
+**Beyond the brief.** These were not asked for and can be ignored when checking the list above: cancelling a run, retrying only the unfinished tasks of a failed run, editing and duplicating pipelines, a run history page, schedules (interval or cron), a webhook trigger per pipeline, HTTP request tasks that pass data to later tasks, encrypted secrets, crash recovery, a dark theme and a Docker image.
+
+| The list while a run is going | A failed run |
+| --- | --- |
+| ![The pipelines list with one run in progress, one succeeded and one failed](docs/pipelines.png) | ![A failed run: the failing task with its error, two downstream tasks skipped, the other branch finished](docs/failed-run.png) |
 
 ## Run it
 
@@ -26,6 +50,7 @@ Other commands:
 | --- | --- |
 | `npm run dev` | Same app with hot reload for the UI and auto-restart for the server |
 | `npm test` | Engine, scheduler, storage, validation and HTTP API tests (Node's built-in test runner) |
+| `npm run test:e2e` | Browser tests (Playwright). They start their own server on port 3199 with throwaway data. First time: `npx playwright install chromium` |
 | `npm run typecheck` | TypeScript check of server, shared code, tests and UI |
 
 Settings are environment variables: `PORT` (default 3000), `HOST` (default `127.0.0.1`, so the app is reachable from this machine only), `DATA_DIR` (default `./data`), `MAX_CONCURRENT_TASKS` (default 4), `SECRETS_KEY` (optional; see Secrets below), `ALLOWED_HOSTS` (optional; see "Local only, no login" below). To start from scratch, stop the server and delete `./data`.
@@ -105,6 +130,7 @@ server/
 shared/           types, graph logic, cron and expressions, used by both server and UI
 web/src/          React UI
 test/             engine, scheduler, storage, validation and API tests
+e2e/              browser tests, and the script that takes the README screenshots
 ```
 
 One Node process serves the API, the event stream and the UI.
@@ -218,6 +244,19 @@ With no login, the browser is what keeps other websites away from the API, so th
 
 **No accounts.** "My pipelines" is everything in this instance.
 
-**Tests cover the server, not the UI** (apart from the rules that keep the run history list current, which are plain functions). The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, the API over real HTTP (every endpoint except the event stream), and which callers the API refuses. Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
+**Tests cover the server in depth and the UI only along its main path.** The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, the API over real HTTP (every endpoint except the event stream), and which callers the API refuses. Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). In the browser, two automated tests cover the brief's main path: define a pipeline in the form, run it from the UI, see it go from running to succeeded without a reload, and see a failed run report its error and its skipped tasks. The rules that keep the run history list current are tested as plain functions. Everything else in the UI (cancel, schedules, webhooks, secrets, a server kill mid-run, reconnection) was checked by hand. CI runs the typecheck, the server tests, the build and the browser tests on every push.
 
 **The graph view is a simple layered layout.** It orders nodes to reduce crossings and routes long edges around boxes, but it will not untangle a large dense graph, and there is no zoom or pan.
+
+## What I would do next
+
+In the order I would do them if this were going to production:
+
+1. **Accounts and permissions.** Everything else on a shared server depends on it: who may see, run and edit which pipelines, and an audit trail of who did what. Secrets would be scoped to a user or team rather than shared by all pipelines.
+2. **Workers in their own processes.** Today the server and the workers are one process, so a heavy task slows the UI and a crash stops everything. The engine already keeps all its state in the database, which is the property this needs: workers would claim tasks with the same guarded writes, and a lease with a heartbeat would replace "nothing is running after a restart".
+3. **Postgres in place of SQLite**, once there is more than one process writing. `server/store.ts` is the only module that touches the database, so the change is contained there.
+4. **Retention.** Nothing prunes old runs, and a 10-second schedule writes about 8,600 a day. A per-pipeline "keep the last N runs or N days" setting, plus archiving a pipeline in place of deleting it with its history.
+5. **Smaller live events.** Each event carries the whole run. Sending only what changed, and fetching task responses on demand, would matter for large pipelines.
+6. **More control over failure.** A task that runs even when something upstream failed (cleanup, notification), a limit on how much of the worker pool one pipeline may take, and idempotency keys so that a retried HTTP task is safe to repeat.
+7. **Task types that do real work.** A container or script task with resource limits. The handler interface is one function per type, but running arbitrary code safely is its own project.
+8. **More browser tests**, for the paths now checked by hand.

@@ -8,3 +8,9 @@ test
 README.md
 Dockerfile
 compose.yaml
+e2e
+docs
+.github
+playwright.config.ts
+test-results
+playwright-report
