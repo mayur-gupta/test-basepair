@@ -309,6 +309,9 @@ h2 {
   text-align: right;
   white-space: nowrap;
 }
+.actions .btn + .btn {
+  margin-left: 6px;
+}
 .detail {
   min-width: 220px;
   overflow-wrap: anywhere;

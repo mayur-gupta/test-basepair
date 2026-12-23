@@ -32,9 +32,9 @@ Settings are environment variables: `PORT` (default 3000), `DATA_DIR` (default `
 
 ## Using it
 
-- **Pipelines** (home page): every pipeline with its latest run's status, a per-status progress bar, when it started and how long it took. **Run** queues a new execution without leaving the page.
+- **Pipelines** (home page): every pipeline with its latest run's status, a per-status progress bar, when it started and how long it took. **Run** queues a new execution without leaving the page, **Cancel run** appears while a run is in progress, and **Delete** removes the pipeline and its history after a confirmation.
 - **New pipeline**: name it, add tasks, and for each task pick which tasks it runs after. A graph preview updates as you type, and problems (missing ids, duplicate ids, dependency cycles) are listed before anything is saved. "Fill with an example" gives a working starting point.
-- **Pipeline page**: the task graph, the definition, and the run history.
+- **Pipeline page**: the task graph, the definition, and the run history, with the same run, cancel and delete actions.
 - **Run page**: the graph coloured by task state, and a table with each task's status, attempts, start time, finish time, duration, and what happened: the error if it failed, which upstream task caused it to be skipped, or what it is waiting for. A summary at the top names the failed tasks. A run in progress can be cancelled.
 
 A task is one of two types:

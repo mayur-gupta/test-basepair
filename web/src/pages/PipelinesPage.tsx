@@ -32,21 +32,26 @@ function reduce(list: PipelineListItem[], event: ServerEvent): PipelineListItem[
 export function PipelinesPage() {
   const { data: pipelines, error: loadError } = useLiveResource('pipelines', api.listPipelines, reduce);
   const [error, setError] = useState<RequestError | null>(null);
-  const [starting, setStarting] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const anyActive = !!pipelines?.some((p) => p.latestRun && ACTIVE_RUN_STATUSES.includes(p.latestRun.status));
   const now = useNow(true, anyActive ? 250 : 10_000);
 
-  const start = async (pipelineId: string) => {
-    setStarting(pipelineId);
+  // Results are not applied here: the row updates through the event stream.
+  const act = async (pipelineId: string, action: () => Promise<unknown>) => {
+    setBusy(pipelineId);
     setError(null);
     try {
-      // The new run shows up in the row through the event stream.
-      await api.startRun(pipelineId);
+      await action();
     } catch (err) {
       setError(err as RequestError);
     } finally {
-      setStarting(null);
+      setBusy(null);
     }
+  };
+  const remove = (p: PipelineListItem) => {
+    const history = p.runCount > 0 ? ` and its ${p.runCount} ${p.runCount === 1 ? 'run' : 'runs'}` : '';
+    if (!window.confirm(`Delete "${p.name}"${history}? This cannot be undone.`)) return;
+    void act(p.id, () => api.deletePipeline(p.id));
   };
 
   return (
@@ -85,6 +90,7 @@ export function PipelinesPage() {
             <tbody>
               {pipelines.map((p) => {
                 const run = p.latestRun;
+                const active = !!run && ACTIVE_RUN_STATUSES.includes(run.status);
                 return (
                   <tr key={p.id}>
                     <td>
@@ -115,8 +121,27 @@ export function PipelinesPage() {
                       </td>
                     )}
                     <td className="actions">
-                      <button className="btn" onClick={() => start(p.id)} disabled={starting === p.id}>
+                      {active ? (
+                        <button
+                          className="btn btn-danger"
+                          onClick={() => act(p.id, () => api.cancelRun(run!.id))}
+                          disabled={busy === p.id || run!.cancelRequested}
+                          aria-label={`Cancel run #${run!.number} of ${p.name}`}
+                        >
+                          Cancel run
+                        </button>
+                      ) : null}
+                      <button className="btn" onClick={() => act(p.id, () => api.startRun(p.id))} disabled={busy === p.id} aria-label={`Run ${p.name}`}>
                         ▶ Run
+                      </button>
+                      <button
+                        className="btn btn-quiet btn-danger"
+                        onClick={() => remove(p)}
+                        disabled={busy === p.id}
+                        aria-label={`Delete ${p.name}`}
+                        title="Delete pipeline"
+                      >
+                        Delete
                       </button>
                     </td>
                   </tr>

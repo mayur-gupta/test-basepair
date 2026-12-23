@@ -55,6 +55,16 @@ export function PipelinePage() {
     }
   };
 
+  const cancel = async (runId: string) => {
+    setError(null);
+    try {
+      // The row updates through the event stream.
+      await api.cancelRun(runId);
+    } catch (err) {
+      setError(err as RequestError);
+    }
+  };
+
   const remove = async () => {
     const history = pipeline.runs.length > 0 ? ` and its ${pipeline.runs.length} run(s)` : '';
     if (!window.confirm(`Delete "${pipeline.name}"${history}? This cannot be undone.`)) return;
@@ -136,6 +146,9 @@ export function PipelinePage() {
                   <th>Progress</th>
                   <th>Started</th>
                   <th>Duration</th>
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -154,6 +167,18 @@ export function PipelinePage() {
                     </td>
                     <td className="nowrap">{formatTime(run.startedAt ?? run.createdAt)}</td>
                     <td className="nowrap num">{elapsed(run.startedAt, run.finishedAt, now)}</td>
+                    <td className="actions">
+                      {ACTIVE_RUN_STATUSES.includes(run.status) ? (
+                        <button
+                          className="btn btn-danger"
+                          onClick={() => cancel(run.id)}
+                          disabled={run.cancelRequested}
+                          aria-label={`Cancel run #${run.number}`}
+                        >
+                          Cancel run
+                        </button>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>
