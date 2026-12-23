@@ -129,7 +129,11 @@ export function HistoryPage() {
       </div>
       <ErrorNotice error={error} onDismiss={() => setError(null)} />
 
-      {!data || pastEnd ? (
+      {/* Rows left from the previous view stay up while the next one loads, but
+          an empty previous view has nothing worth keeping: drawn here it would
+          read as "no runs" in the new view's words before the server has
+          answered for it. */}
+      {!data || pastEnd || (stale && data.runs.length === 0) ? (
         <Loading error={loadError} backLink={false} />
       ) : data.runs.length === 0 && !outdated ? (
         // Only an answer from the server may say there are no runs. A page whose
