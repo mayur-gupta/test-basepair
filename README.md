@@ -91,7 +91,7 @@ One Node process serves the API, the event stream and the UI.
 | A run is cancelled and the server stops before the abort lands | On the next start the run is finished as `cancelled`; nothing in it runs again |
 | A failed or cancelled run is retried | Only tasks that did not succeed are reset, in one transaction, with a fresh retry budget. Earlier attempts stay in the attempt history |
 | A second server is started on the same data | It refuses to start. Two engines on one database would each re-run the other's in-flight tasks |
-| A database error while a task is finishing | Logged; the server keeps running and the next scheduling pass picks the run up again |
+| A database error while a task is finishing | Logged; the server keeps running. If the task's result could not be written at all, the next scheduling pass marks that task failed so the run cannot hang |
 | A late or duplicate write | Every state change is a conditional update (`... WHERE status = 'running'`), so a finished task or run can never be overwritten. Multi-row changes run in a transaction |
 | Invalid definitions | Rejected by the API with specific messages (unknown dependency, duplicate id, the tasks forming a cycle) before anything is stored |
 
@@ -164,6 +164,6 @@ Creating a pipeline:
 
 **No accounts.** "My pipelines" is everything in this instance.
 
-**Tests cover the server, not the UI.** The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, and every API endpoint over real HTTP. The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
+**Tests cover the server, not the UI.** The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, and the API over real HTTP (every endpoint except the event stream). Not covered by tests: the event stream, the HTTP task type actually calling a URL (only its validation), and startup wiring (the single-server lock, shutdown). The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
 
 **The graph view is a simple layered layout.** It orders nodes to reduce crossings and routes long edges around boxes, but it will not untangle a large dense graph, and there is no zoom or pan.

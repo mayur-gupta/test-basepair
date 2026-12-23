@@ -255,3 +255,21 @@ test('a run cancelled just before a crash stays cancelled after the restart', as
   assert.equal(result.status, 'cancelled');
   assert.deepEqual(statuses(result), { a: 'cancelled', b: 'cancelled' });
 });
+
+test('a task whose result could not be recorded is failed instead of hanging the run', async () => {
+  const store = new Store(':memory:');
+  const engine = new Engine(store, { simulate: async () => {} });
+  const pipeline = store.createPipeline('p', [task('a'), task('b', ['a'])], Date.now());
+  const run = store.createRun(pipeline, Date.now());
+  // "a" is marked running in the database, but nothing is executing it.
+  store.markRunRunning(run.id, Date.now());
+  store.startTask(run.id, 'a', Date.now());
+
+  engine.schedule();
+  await engine.whenIdle();
+  const result = store.getRun(run.id)!;
+
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(statuses(result), { a: 'failed', b: 'skipped' });
+  assert.match(byId(result, 'a').error!, /could not be recorded/);
+});

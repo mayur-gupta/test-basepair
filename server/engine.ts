@@ -138,6 +138,18 @@ export class Engine {
     const byId = new Map(run.tasks.map((t) => [t.taskId, t]));
     let changed = false;
 
+    // 0. A task marked "running" that this process is not executing was
+    //    orphaned: its result could not be written (a database error at the
+    //    wrong moment). Fail it rather than leave the run waiting forever.
+    for (const task of run.tasks) {
+      if (task.status !== 'running' || this.inFlight.has(`${runId}/${task.taskId}`)) continue;
+      const error = 'Internal error: the result of this task could not be recorded.';
+      if (this.store.finishTask(runId, task.taskId, 'failed', { error }, now)) {
+        task.status = 'failed';
+        changed = true;
+      }
+    }
+
     // 1. A task whose dependency did not succeed can never run. Mark it
     //    skipped, and repeat so the skip flows down the whole branch.
     //    Branches that do not depend on the failure are left alone.

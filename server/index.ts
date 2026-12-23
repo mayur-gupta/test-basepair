@@ -27,6 +27,16 @@ const host = process.env.HOST ?? '127.0.0.1';
 const dataDir = resolve(process.env.DATA_DIR ?? join(root, 'data'));
 const maxConcurrentTasks = Number(process.env.MAX_CONCURRENT_TASKS ?? 4);
 
+// A mistyped setting must stop the start, not quietly remove a limit.
+if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+  console.error(`PORT must be a whole number from 0 to 65535 (got "${process.env.PORT}").`);
+  process.exit(1);
+}
+if (!Number.isInteger(maxConcurrentTasks) || maxConcurrentTasks < 1) {
+  console.error(`MAX_CONCURRENT_TASKS must be a whole number of at least 1 (got "${process.env.MAX_CONCURRENT_TASKS}").`);
+  process.exit(1);
+}
+
 mkdirSync(dataDir, { recursive: true });
 
 // Two servers on one database would each think the other's running tasks were
