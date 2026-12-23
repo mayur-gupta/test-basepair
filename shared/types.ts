@@ -123,6 +123,8 @@ export interface RunDetail extends RunSummary {
 export interface PipelineListItem extends Pipeline {
   runCount: number;
   latestRun: RunSummary | null;
+  /** The last few runs, oldest first, for the at-a-glance history strip. */
+  recentRuns: Array<Pick<RunSummary, 'id' | 'number' | 'status'>>;
 }
 
 export interface PipelineDetail extends Pipeline {

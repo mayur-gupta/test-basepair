@@ -3,9 +3,12 @@ import { Link } from 'react-router';
 import type { PipelineListItem, RunDetail, RunSummary, ServerEvent } from '../../../shared/types.ts';
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
-import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
+import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge, statusLabel } from '../components.tsx';
 import { describeSchedule, elapsed, formatRelative } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
+
+/** How many recent runs the strip on each row shows. */
+const STRIP = 14;
 
 export function toSummary(run: RunDetail): RunSummary {
   const { tasks: _tasks, triggerBody: _triggerBody, ...summary } = run;
@@ -15,20 +18,60 @@ export function toSummary(run: RunDetail): RunSummary {
 function reduce(list: PipelineListItem[], event: ServerEvent): PipelineListItem[] {
   switch (event.type) {
     case 'run':
-      return list.map((p) =>
-        p.id === event.run.pipelineId && (!p.latestRun || event.run.number >= p.latestRun.number)
-          ? { ...p, latestRun: toSummary(event.run), runCount: Math.max(p.runCount, event.run.number) }
-          : p,
-      );
+      return list.map((p) => {
+        if (p.id !== event.run.pipelineId) return p;
+        const { id, number, status } = event.run;
+        const recentRuns = p.recentRuns.some((r) => r.id === id)
+          ? p.recentRuns.map((r) => (r.id === id ? { id, number, status } : r))
+          : [...p.recentRuns, { id, number, status }].sort((a, b) => a.number - b.number).slice(-STRIP);
+        const isLatest = !p.latestRun || number >= p.latestRun.number;
+        return {
+          ...p,
+          recentRuns,
+          latestRun: isLatest ? toSummary(event.run) : p.latestRun,
+          runCount: Math.max(p.runCount, number),
+        };
+      });
     case 'pipeline.created':
       return list.some((p) => p.id === event.pipeline.id)
         ? list
-        : [{ ...event.pipeline, runCount: 0, latestRun: null }, ...list];
+        : [{ ...event.pipeline, runCount: 0, latestRun: null, recentRuns: [] }, ...list];
     case 'pipeline.updated':
       return list.map((p) => (p.id === event.pipeline.id ? { ...p, ...event.pipeline } : p));
     case 'pipeline.deleted':
       return list.filter((p) => p.id !== event.pipelineId);
   }
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** One plain sentence on how things stand, in place of a row of counters. */
+function overview(pipelines: PipelineListItem[]): string {
+  const running = pipelines.filter((p) => p.latestRun && ACTIVE_RUN_STATUSES.includes(p.latestRun.status)).length;
+  const failed = pipelines.filter((p) => p.latestRun?.status === 'failed').length;
+  const parts = [running > 0 ? `${running} running now` : null, failed > 0 ? `${failed} failed on ${failed === 1 ? 'its' : 'their'} last run` : null].filter(Boolean);
+  return `${plural(pipelines.length, 'pipeline')}. ${parts.length > 0 ? `${parts.join(', ')}.` : 'Nothing running, nothing failing.'}`;
+}
+
+/** The last few runs, oldest on the left, so a streak of failures is visible at a glance. */
+function RunStrip({ pipeline }: { pipeline: PipelineListItem }) {
+  const empty = Math.max(0, STRIP - pipeline.recentRuns.length);
+  return (
+    <div className="strip" role="group" aria-label={`Recent runs of ${pipeline.name}`}>
+      {Array.from({ length: empty }, (_, i) => (
+        <span key={`empty-${i}`} className="strip-tick strip-empty" />
+      ))}
+      {pipeline.recentRuns.map((run) => (
+        <Link
+          key={run.id}
+          to={`/runs/${run.id}`}
+          className={`strip-tick status-${run.status}`}
+          title={`Run #${run.number}: ${statusLabel(run.status)}`}
+          aria-label={`Run #${run.number}: ${statusLabel(run.status)}`}
+        />
+      ))}
+    </div>
+  );
 }
 
 export function PipelinesPage() {
@@ -51,7 +94,7 @@ export function PipelinesPage() {
     }
   };
   const remove = (p: PipelineListItem) => {
-    const history = p.runCount > 0 ? ` and its ${p.runCount} ${p.runCount === 1 ? 'run' : 'runs'}` : '';
+    const history = p.runCount > 0 ? ` and its ${plural(p.runCount, 'run')}` : '';
     if (!window.confirm(`Delete "${p.name}"${history}? This cannot be undone.`)) return;
     void act(p.id, () => api.deletePipeline(p.id));
   };
@@ -59,7 +102,10 @@ export function PipelinesPage() {
   return (
     <>
       <div className="page-head">
-        <h1>Pipelines</h1>
+        <div>
+          <h1>Pipelines</h1>
+          {pipelines && pipelines.length > 0 ? <p className="page-sub">{overview(pipelines)}</p> : null}
+        </div>
         <Link to="/new" className="btn btn-primary">
           New pipeline
         </Link>
@@ -75,85 +121,72 @@ export function PipelinesPage() {
           </Link>
         </Empty>
       ) : (
-        <div className="card table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Pipeline</th>
-                <th>Latest run</th>
-                <th>Progress</th>
-                <th>Started</th>
-                <th>Duration</th>
-                <th>
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {pipelines.map((p) => {
-                const run = p.latestRun;
-                const active = !!run && ACTIVE_RUN_STATUSES.includes(run.status);
-                return (
-                  <tr key={p.id}>
-                    <td className="name-cell">
-                      <Link to={`/pipelines/${p.id}`} className="row-title">
-                        {p.name}
-                      </Link>
-                      <div className="muted small">
-                        {p.tasks.length} {p.tasks.length === 1 ? 'task' : 'tasks'} · {p.runCount}{' '}
-                        {p.runCount === 1 ? 'run' : 'runs'}
-                        {p.schedule ? ` · runs ${describeSchedule(p.schedule)}` : ''}
-                        {p.webhookToken ? ' · webhook' : ''}
+        <ul className="pipes">
+          {pipelines.map((p) => {
+            const run = p.latestRun;
+            const active = !!run && ACTIVE_RUN_STATUSES.includes(run.status);
+            return (
+              <li key={p.id} className={`pipe ${run ? `status-${run.status}` : ''}`}>
+                <div className="pipe-main name-cell">
+                  <Link to={`/pipelines/${p.id}`} className="row-title">
+                    {p.name}
+                  </Link>
+                  <div className="pipe-meta">
+                    <span>{plural(p.tasks.length, 'task')}</span>
+                    <span>{plural(p.runCount, 'run')}</span>
+                    {p.schedule ? <span className="tag">Runs {describeSchedule(p.schedule)}</span> : null}
+                    {p.webhookToken ? <span className="tag">Webhook</span> : null}
+                  </div>
+                </div>
+
+                <RunStrip pipeline={p} />
+
+                <div className="pipe-latest">
+                  {run ? (
+                    <>
+                      <div className="pipe-latest-top">
+                        <Link to={`/runs/${run.id}`} className="badge-link" title={`Open run #${run.number}`}>
+                          <StatusBadge status={run.status} note={`#${run.number}`} />
+                        </Link>
+                        <span className="muted small nowrap">
+                          {formatRelative(run.startedAt ?? run.createdAt, now)}, took <span className="num">{elapsed(run.startedAt, run.finishedAt, now)}</span>
+                        </span>
                       </div>
-                    </td>
-                    {run ? (
-                      <>
-                        <td>
-                          <Link to={`/runs/${run.id}`} className="badge-link" title={`Open run #${run.number}`}>
-                            <StatusBadge status={run.status} note={`#${run.number}`} />
-                          </Link>
-                        </td>
-                        <td>
-                          <RunProgress run={run} />
-                        </td>
-                        <td className="nowrap">{formatRelative(run.startedAt ?? run.createdAt, now)}</td>
-                        <td className="nowrap num">{elapsed(run.startedAt, run.finishedAt, now)}</td>
-                      </>
-                    ) : (
-                      <td colSpan={4} className="muted">
-                        Never run
-                      </td>
-                    )}
-                    <td className="actions">
-                      {active ? (
-                        <button
-                          className="btn btn-danger"
-                          onClick={() => act(p.id, () => api.cancelRun(run!.id))}
-                          disabled={busy === p.id || run!.cancelRequested}
-                          aria-label={`Cancel run #${run!.number} of ${p.name}`}
-                        >
-                          Cancel run
-                        </button>
-                      ) : null}
-                      <button className="btn" onClick={() => act(p.id, () => api.startRun(p.id))} disabled={busy === p.id} aria-label={`Run ${p.name}`}>
-                        ▶ Run
-                      </button>
-                      <button
-                        className="btn btn-quiet btn-danger"
-                        onClick={() => remove(p)}
-                        disabled={busy === p.id}
-                        aria-label={`Delete ${p.name}`}
-                        title="Delete pipeline"
-                      >
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      <RunProgress run={run} />
+                    </>
+                  ) : (
+                    <span className="muted">Never run</span>
+                  )}
+                </div>
+
+                <div className="actions">
+                  {active ? (
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => act(p.id, () => api.cancelRun(run!.id))}
+                      disabled={busy === p.id || run!.cancelRequested}
+                      aria-label={`Cancel run #${run!.number} of ${p.name}`}
+                    >
+                      Cancel run
+                    </button>
+                  ) : null}
+                  <button className="btn" onClick={() => act(p.id, () => api.startRun(p.id))} disabled={busy === p.id} aria-label={`Run ${p.name}`}>
+                    ▶ Run
+                  </button>
+                  <button
+                    className="btn btn-quiet btn-danger"
+                    onClick={() => remove(p)}
+                    disabled={busy === p.id}
+                    aria-label={`Delete ${p.name}`}
+                    title="Delete pipeline"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </>
   );

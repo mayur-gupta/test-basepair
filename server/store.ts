@@ -256,7 +256,10 @@ export class Store {
       const pipeline = toPipeline(row);
       const runs = this.listRuns(pipeline.id, 1);
       const count = this.get('SELECT COUNT(*) AS n FROM runs WHERE pipeline_id = ?', pipeline.id);
-      return { ...pipeline, runCount: Number(count?.n ?? 0), latestRun: runs[0] ?? null };
+      const recentRuns = this.all('SELECT id, number, status FROM runs WHERE pipeline_id = ? ORDER BY number DESC LIMIT 14', pipeline.id)
+        .map((r) => ({ id: r.id as string, number: Number(r.number), status: r.status as RunStatus }))
+        .reverse();
+      return { ...pipeline, runCount: Number(count?.n ?? 0), latestRun: runs[0] ?? null, recentRuns };
     });
   }
 

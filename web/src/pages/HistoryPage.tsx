@@ -179,7 +179,7 @@ export function HistoryPage() {
           </div>
           <div className="pager">
             <span className="muted">
-              {data.total} {data.total === 1 ? 'run' : 'runs'} · page {page + 1} of {pages}
+              {data.total} {data.total === 1 ? 'run' : 'runs'}, page {page + 1} of {pages}
             </span>
             <button className="btn" onClick={() => update({ page: String(page) })} disabled={page === 0}>
               Newer

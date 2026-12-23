@@ -14,8 +14,8 @@ export interface DagNode {
   status?: TaskStatus;
 }
 
-const NODE_W = 168;
-const NODE_H = 38;
+const NODE_W = 184;
+const NODE_H = 44;
 const LANE_H = 10;
 const GAP_X = 56;
 const GAP_Y = 14;
@@ -149,7 +149,7 @@ export function Dag({
           {edges.map((edge) => (
             <path
               key={`${edge.from}->${edge.to}`}
-              className={`dag-edge ${statusOf.get(edge.from) ? `status-${statusOf.get(edge.from)}` : ''}`}
+              className={`dag-edge ${statusOf.get(edge.from) ? `status-${statusOf.get(edge.from)}` : ''} ${statusOf.get(edge.to) === 'running' ? 'is-flowing' : ''}`}
               d={edgePath(edge, at)}
             />
           ))}
@@ -171,13 +171,19 @@ export function Dag({
               aria-label={status ? `${label}: ${statusLabel(status)}` : label}
             >
               <title>{status ? `${label}: ${statusLabel(status)}` : label}</title>
-              <rect className="dag-node-box" width={NODE_W} height={NODE_H} rx={8} />
+              <rect className="dag-node-box" width={NODE_W} height={NODE_H} rx={11} />
               {status ? (
-                <text className="dag-node-glyph" x={16} y={NODE_H / 2} dominantBaseline="central" textAnchor="middle">
-                  {statusGlyph(status)}
-                </text>
-              ) : null}
-              <text className="dag-node-label" x={status ? 30 : 12} y={NODE_H / 2} dominantBaseline="central">
+                <>
+                  {/* The lamp: colour plus a glyph, so state never depends on colour alone. */}
+                  <circle className="dag-node-lamp" cx={22} cy={NODE_H / 2} r={11} />
+                  <text className="dag-node-glyph" x={22} y={NODE_H / 2} dominantBaseline="central" textAnchor="middle">
+                    {statusGlyph(status)}
+                  </text>
+                </>
+              ) : (
+                <circle className="dag-node-port" cx={14} cy={NODE_H / 2} r={3.5} />
+              )}
+              <text className="dag-node-label" x={status ? 42 : 26} y={NODE_H / 2} dominantBaseline="central">
                 {label.length > max ? `${label.slice(0, max - 1)}…` : label}
               </text>
             </g>
