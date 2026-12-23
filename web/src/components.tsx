@@ -1,0 +1,91 @@
+import type { ReactNode } from 'react';
+import type { RunStatus, RunSummary, TaskStatus } from '../../shared/types.ts';
+import type { RequestError } from './api.ts';
+
+type AnyStatus = RunStatus | TaskStatus;
+
+// Status is never conveyed by colour alone: every badge has a glyph and a word.
+const STATUS: Record<AnyStatus, { label: string; glyph: string }> = {
+  queued: { label: 'Queued', glyph: '◷' },
+  pending: { label: 'Pending', glyph: '◷' },
+  running: { label: 'Running', glyph: '●' },
+  succeeded: { label: 'Succeeded', glyph: '✓' },
+  failed: { label: 'Failed', glyph: '✕' },
+  skipped: { label: 'Skipped', glyph: '⤼' },
+  cancelled: { label: 'Cancelled', glyph: '⊘' },
+};
+
+export const statusLabel = (status: AnyStatus) => STATUS[status].label;
+export const statusGlyph = (status: AnyStatus) => STATUS[status].glyph;
+
+export function StatusBadge({ status, note }: { status: AnyStatus; note?: string }) {
+  return (
+    <span className={`badge status-${status}`}>
+      <span className="badge-glyph" aria-hidden="true">
+        {STATUS[status].glyph}
+      </span>
+      {STATUS[status].label}
+      {note ? <span className="badge-note">{note}</span> : null}
+    </span>
+  );
+}
+
+const PROGRESS_ORDER: TaskStatus[] = ['succeeded', 'failed', 'running', 'skipped', 'cancelled', 'pending'];
+
+/** Segmented bar: one segment per task status, sized by task count. */
+export function RunProgress({ run }: { run: RunSummary }) {
+  const total = Object.values(run.taskCounts).reduce((sum, n) => sum + (n ?? 0), 0);
+  const done = total - (run.taskCounts.pending ?? 0) - (run.taskCounts.running ?? 0);
+  const parts = PROGRESS_ORDER.filter((s) => run.taskCounts[s]).map((s) => `${run.taskCounts[s]} ${statusLabel(s).toLowerCase()}`);
+  return (
+    <div className="progress" title={parts.join(', ')}>
+      <div className="progress-bar" role="img" aria-label={`${done} of ${total} tasks finished: ${parts.join(', ')}`}>
+        {PROGRESS_ORDER.map((status) =>
+          run.taskCounts[status] ? (
+            <span key={status} className={`progress-seg status-${status}`} style={{ flexGrow: run.taskCounts[status] }} />
+          ) : null,
+        )}
+      </div>
+      <span className="progress-text">
+        {done}/{total}
+      </span>
+    </div>
+  );
+}
+
+export function ErrorNotice({ error, onDismiss }: { error: RequestError | null; onDismiss?: () => void }) {
+  if (!error) return null;
+  return (
+    <div className="notice notice-error" role="alert">
+      <div>
+        <strong>{error.message}</strong>
+        {error.details.length > 0 ? (
+          <ul>
+            {error.details.map((d) => (
+              <li key={d}>{d}</li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+      {onDismiss ? (
+        <button className="btn btn-quiet" onClick={onDismiss} aria-label="Dismiss">
+          ✕
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+export function Loading({ error }: { error: RequestError | null }) {
+  if (error) return <ErrorNotice error={error} />;
+  return <p className="muted">Loading…</p>;
+}
+
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <h2>{title}</h2>
+      {children}
+    </div>
+  );
+}
