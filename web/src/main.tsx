@@ -8,6 +8,7 @@ import { EditPipelinePage, NewPipelinePage } from './pages/NewPipelinePage.tsx';
 import { PipelinePage } from './pages/PipelinePage.tsx';
 import { PipelinesPage } from './pages/PipelinesPage.tsx';
 import { RunPage } from './pages/RunPage.tsx';
+import { SecretsPage } from './pages/SecretsPage.tsx';
 import './styles.css';
 
 function ConnectionStatus() {
@@ -39,6 +40,7 @@ function App() {
             Pipelines
           </NavLink>
           <NavLink to="/history">Run history</NavLink>
+          <NavLink to="/secrets">Secrets</NavLink>
         </nav>
         <ConnectionStatus />
       </header>
@@ -47,6 +49,7 @@ function App() {
           <Route path="/" element={<PipelinesPage />} />
           <Route path="/new" element={<NewPipelinePage />} />
           <Route path="/history" element={<HistoryPage />} />
+          <Route path="/secrets" element={<SecretsPage />} />
           <Route path="/pipelines/:id" element={<PipelinePage />} />
           <Route path="/pipelines/:id/edit" element={<EditPipelinePage />} />
           <Route path="/runs/:id" element={<RunPage />} />

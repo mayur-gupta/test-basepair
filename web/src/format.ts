@@ -22,6 +22,30 @@ export function formatTime(timestamp: number | null): string {
   return sameDay ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
 
+import type { RunTrigger, Schedule } from '../../shared/types.ts';
+
+const TRIGGER_LABELS: Record<RunTrigger, string> = { manual: 'Manual', schedule: 'Schedule', webhook: 'Webhook' };
+export const triggerLabel = (trigger: RunTrigger) => TRIGGER_LABELS[trigger];
+
+/** A moment shown on the clock of a given time zone: "Thu, Jan 2, 02:00". */
+export function formatInTimeZone(timestamp: number, timeZone: string): string {
+  return new Date(timestamp).toLocaleString([], {
+    timeZone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+}
+
+/** "every 5 min", or the cron expression with its time zone. */
+export function describeSchedule(schedule: Schedule): string {
+  if (schedule.cron) return `at ${schedule.cron} (${schedule.timeZone})`;
+  return formatInterval(schedule.everySeconds ?? 0);
+}
+
 /** "every 5 min", "every 2 h" */
 export function formatInterval(seconds: number): string {
   if (seconds < 60) return `every ${seconds} s`;

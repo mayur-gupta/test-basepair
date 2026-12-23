@@ -1,4 +1,13 @@
-import type { ApiError, Pipeline, PipelineDetail, PipelineListItem, RunDetail, RunPage, RunStatus } from '../../shared/types.ts';
+import type {
+  ApiError,
+  Pipeline,
+  PipelineDetail,
+  PipelineListItem,
+  RunDetail,
+  RunPage,
+  RunStatus,
+  SecretInfo,
+} from '../../shared/types.ts';
 
 /** An API failure with a message fit to show to the user. */
 export class RequestError extends Error {
@@ -50,8 +59,13 @@ export const api = {
   getPipeline: (id: string) => request<PipelineDetail>('GET', `/pipelines/${id}`),
   createPipeline: (input: { name: string; tasks: unknown[] }) => request<Pipeline>('POST', '/pipelines', input),
   updatePipeline: (id: string, input: { name: string; tasks: unknown[] }) => request<Pipeline>('PUT', `/pipelines/${id}`, input),
-  setSchedule: (id: string, everySeconds: number | null) =>
-    request<Pipeline>('PUT', `/pipelines/${id}/schedule`, { everySeconds }),
+  setSchedule: (id: string, schedule: { everySeconds: number | null } | { cron: string; timeZone: string }) =>
+    request<Pipeline>('PUT', `/pipelines/${id}/schedule`, schedule),
+  setWebhook: (id: string, enabled: boolean, regenerate = false) =>
+    request<Pipeline>('PUT', `/pipelines/${id}/webhook`, { enabled, regenerate }),
+  listSecrets: () => request<SecretInfo[]>('GET', '/secrets'),
+  setSecret: (name: string, value: string) => request<void>('PUT', `/secrets/${encodeURIComponent(name)}`, { value }),
+  deleteSecret: (name: string) => request<void>('DELETE', `/secrets/${encodeURIComponent(name)}`),
   deletePipeline: (id: string) => request<void>('DELETE', `/pipelines/${id}`),
   listRuns: (query: RunQuery) => request<RunPage>('GET', `/runs?${toQuery(query)}`),
   retryRun: (id: string) => request<RunDetail>('POST', `/runs/${id}/retry`),

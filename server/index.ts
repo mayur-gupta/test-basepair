@@ -17,6 +17,7 @@ const { defaultHandlers } = await import('./handlers.ts');
 const { createApp, EventHub } = await import('./app.ts');
 const { seedExamples } = await import('./seed.ts');
 const { Scheduler } = await import('./scheduler.ts');
+const { loadKey, Secrets } = await import('./secrets.ts');
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dev = process.argv.includes('--dev');
@@ -70,10 +71,11 @@ process.on('exit', releaseLock);
 const store = new Store(join(dataDir, 'pipelines.db'));
 const seeded = seedExamples(store);
 
-const engine = new Engine(store, defaultHandlers, { maxConcurrentTasks });
+const secrets = new Secrets(store, loadKey(dataDir));
+const engine = new Engine(store, defaultHandlers, { maxConcurrentTasks, resolveSecret: (name) => secrets.resolve(name) });
 const hub = new EventHub();
 const scheduler = new Scheduler(store, engine, (pipeline) => hub.send({ type: 'pipeline.updated', pipeline }));
-const app = createApp(store, engine, hub, scheduler);
+const app = createApp(store, engine, hub, scheduler, secrets);
 
 if (dev) {
   // One process and one port in development too: Vite runs as middleware.

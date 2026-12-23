@@ -5,7 +5,9 @@ import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
-import { elapsed, formatDuration, formatInterval, formatTime, formatUntil } from '../format.ts';
+import { elapsed, formatDuration, formatTime, triggerLabel } from '../format.ts';
+import { ScheduleControl } from '../ScheduleControl.tsx';
+import { WebhookCard } from '../WebhookCard.tsx';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
 import { toSummary } from './PipelinesPage.tsx';
 
@@ -32,8 +34,6 @@ export function describeTask(task: Pick<TaskDefinition, 'type' | 'config'>): str
     config.failureRate >= 1 ? ', always fails' : config.failureRate > 0 ? `, fails ${Math.round(config.failureRate * 100)}% of the time` : '';
   return `Simulated work, ${formatDuration(config.durationMs)}${fails}`;
 }
-
-const SCHEDULE_CHOICES = [30, 60, 300, 900, 3600, 21_600, 86_400];
 
 /** How the pipeline has been doing, from the runs shown on the page. */
 function summarise(runs: PipelineDetail['runs']) {
@@ -81,20 +81,7 @@ export function PipelinePage() {
     }
   };
 
-  const setSchedule = async (everySeconds: number | null) => {
-    setError(null);
-    try {
-      // The page updates through the event stream.
-      await api.setSchedule(pipeline.id, everySeconds);
-    } catch (err) {
-      setError(err as RequestError);
-    }
-  };
-
   const stats = summarise(pipeline.runs);
-  const scheduleChoices = pipeline.schedule
-    ? [...new Set([...SCHEDULE_CHOICES, pipeline.schedule.everySeconds])].sort((a, b) => a - b)
-    : SCHEDULE_CHOICES;
 
   const remove = async () => {
     const history = pipeline.runs.length > 0 ? ` and its ${pipeline.runs.length} run(s)` : '';
@@ -169,28 +156,12 @@ export function PipelinePage() {
               )}
             </dd>
           </div>
-          <div>
+          <div className="facts-full">
             <dt>
               <label htmlFor="schedule">Schedule</label>
             </dt>
             <dd>
-              <select
-                id="schedule"
-                className="input input-inline"
-                value={pipeline.schedule?.everySeconds ?? ''}
-                onChange={(e) => setSchedule(e.target.value ? Number(e.target.value) : null)}
-                disabled={pipeline.deleted}
-              >
-                <option value="">Off (run manually)</option>
-                {scheduleChoices.map((seconds) => (
-                  <option key={seconds} value={seconds}>
-                    Run {formatInterval(seconds)}
-                  </option>
-                ))}
-              </select>
-              {pipeline.schedule ? (
-                <div className="muted small">Next run {formatUntil(pipeline.schedule.nextRunAt, now)}</div>
-              ) : null}
+              <ScheduleControl pipeline={pipeline} now={now} disabled={pipeline.deleted} onError={setError} />
             </dd>
           </div>
         </dl>
@@ -226,6 +197,8 @@ export function PipelinePage() {
         </div>
       </section>
 
+      <WebhookCard pipeline={pipeline} disabled={pipeline.deleted} onError={setError} />
+
       <section className="card">
         <div className="card-head">
           <h2>Runs</h2>
@@ -260,7 +233,7 @@ export function PipelinePage() {
                     <td>
                       <StatusBadge status={run.status} />
                     </td>
-                    <td className="muted nowrap">{run.trigger === 'schedule' ? 'Schedule' : 'Manual'}</td>
+                    <td className="muted nowrap">{triggerLabel(run.trigger)}</td>
                     <td>
                       <RunProgress run={run} />
                     </td>

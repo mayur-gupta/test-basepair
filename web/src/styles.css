@@ -789,3 +789,76 @@ h2 {
 .head-actions {
   flex-wrap: wrap;
 }
+
+/* ---- schedules, webhooks, responses ---- */
+
+.facts-full {
+  grid-column: 1 / -1;
+}
+.cron-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+}
+.cron-form .field {
+  flex: 1 1 220px;
+  max-width: 340px;
+}
+.cron-preview {
+  flex-basis: 100%;
+}
+.link.mono {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+}
+code {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 1px 4px;
+  overflow-wrap: anywhere;
+}
+.code {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.copy-row {
+  display: flex;
+  gap: 8px;
+}
+.copy-row .input {
+  flex: 1;
+}
+textarea.input {
+  resize: vertical;
+  min-height: 36px;
+}
+.task-extra {
+  margin-top: 10px;
+}
+.hint {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+.hint summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.hint ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+.hint li {
+  margin-bottom: 4px;
+}

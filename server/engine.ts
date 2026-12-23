@@ -10,8 +10,9 @@
 // - A task's handler is the only untrusted code. Whatever it does (throw,
 //   reject, hang, ignore cancellation) the task still ends in a terminal state.
 
+import { ExpressionError, renderValue, type Scope } from '../shared/expressions.ts';
 import type { RunDetail, RunTrigger, TaskRun, TaskType } from '../shared/types.ts';
-import { sleep, type TaskHandler } from './handlers.ts';
+import { RESULT_LIMIT_BYTES, sleep, type TaskHandler } from './handlers.ts';
 import type { Store } from './store.ts';
 
 export interface EngineOptions {
@@ -20,11 +21,18 @@ export interface EngineOptions {
   /** Wait before retry n is `retryBaseDelayMs * 2^(n-1)`. */
   retryBaseDelayMs: number;
   now: () => number;
+  /** Looks up a stored secret for {{secrets.NAME}}; null if there is none. */
+  resolveSecret: (name: string) => string | null;
 }
 
-const DEFAULTS: EngineOptions = { maxConcurrentTasks: 4, retryBaseDelayMs: 500, now: Date.now };
+const DEFAULTS: EngineOptions = { maxConcurrentTasks: 4, retryBaseDelayMs: 500, now: Date.now, resolveSecret: () => null };
 
-type AttemptResult = { ok: true; output: string | null } | { ok: false; error: string };
+type AttemptResult =
+  | { ok: true; output: string | null; result: string | null }
+  /** `final`: trying again cannot help, so the retry budget is not used. */
+  | { ok: false; error: string; final?: boolean };
+
+const REDACTED = '••••••';
 
 const UNMET: Partial<Record<TaskRun['status'], string>> = {
   failed: 'failed',
@@ -54,10 +62,10 @@ export class Engine {
   }
 
   /** Queue a new run of the pipeline. */
-  enqueue(pipelineId: string, trigger: RunTrigger = 'manual'): RunDetail | null {
+  enqueue(pipelineId: string, trigger: RunTrigger = 'manual', triggerBody?: unknown): RunDetail | null {
     const pipeline = this.store.getPipeline(pipelineId);
     if (!pipeline) return null;
-    const run = this.store.createRun(pipeline, this.options.now(), trigger);
+    const run = this.store.createRun(pipeline, this.options.now(), trigger, triggerBody);
     this.publish(run.id);
     this.schedule();
     return this.store.getRun(run.id);
@@ -200,13 +208,16 @@ export class Engine {
     const key = `${runId}/${task.taskId}`;
     const cancel = new AbortController();
     this.inFlight.set(key, cancel);
-    const finish = (status: 'succeeded' | 'failed' | 'cancelled', result: { error?: string; output?: string | null }) =>
+    const finish = (
+      status: 'succeeded' | 'failed' | 'cancelled',
+      result: { error?: string; output?: string | null; result?: string | null },
+    ) =>
       this.store.finishTask(runId, task.taskId, status, result, this.options.now());
 
     try {
       for (let attempt = firstAttempt; ; attempt++) {
         const attemptId = this.store.beginAttempt(runId, task.taskId, this.options.now());
-        const result = await this.attempt(task, attempt, cancel.signal);
+        const result = await this.attempt(runId, task, attempt, cancel.signal);
         this.store.endAttempt(
           attemptId,
           result.ok ? 'succeeded' : cancel.signal.aborted ? 'cancelled' : 'failed',
@@ -214,14 +225,14 @@ export class Engine {
           this.options.now(),
         );
         if (result.ok) {
-          finish('succeeded', { output: result.output });
+          finish('succeeded', { output: result.output, result: result.result });
           break;
         }
         if (cancel.signal.aborted) {
           finish('cancelled', { error: 'Cancelled while running.' });
           break;
         }
-        if (attempt >= task.maxAttempts) {
+        if (attempt >= task.maxAttempts || result.final) {
           finish('failed', { error: result.error });
           break;
         }
@@ -256,10 +267,40 @@ export class Engine {
     }
   }
 
+  /** What expressions in a task of this run can refer to. */
+  private scopeFor(runId: string): Scope {
+    const run = this.store.getRun(runId);
+    if (!run) throw new Error('The run no longer exists.');
+    const succeeded = new Map(run.tasks.filter((t) => t.status === 'succeeded').map((t) => [t.taskId, t.result]));
+    return {
+      taskIds: run.tasks.map((t) => t.taskId),
+      taskOutput: (taskId) => succeeded.get(taskId),
+      triggerBody: run.triggerBody,
+      secret: this.options.resolveSecret,
+      run: { id: run.id, number: run.number },
+    };
+  }
+
   /** One attempt, bounded by the task timeout and by cancellation. */
-  private async attempt(task: TaskRun, attempt: number, cancel: AbortSignal): Promise<AttemptResult> {
+  private async attempt(runId: string, task: TaskRun, attempt: number, cancel: AbortSignal): Promise<AttemptResult> {
     const handler = this.handlers[task.type];
-    if (!handler) return { ok: false, error: `No handler is registered for task type "${task.type}".` };
+    if (!handler) return { ok: false, error: `No handler is registered for task type "${task.type}".`, final: true };
+
+    // Fill in {{expressions}} now, when upstream outputs exist. Secret values
+    // that were inserted must never be stored, so anything the task reports
+    // back has them blanked out.
+    const secretsUsed = new Set<string>();
+    const redact = (text: string) => {
+      for (const secret of secretsUsed) if (secret) text = text.replaceAll(secret, REDACTED);
+      return text;
+    };
+    let config: TaskRun['config'];
+    try {
+      config = renderValue(task.config, this.scopeFor(runId), secretsUsed);
+    } catch (err) {
+      const reason = err instanceof ExpressionError ? err.message : describe(err);
+      return { ok: false, error: redact(reason), final: true };
+    }
 
     const timeout = AbortSignal.timeout(task.timeoutMs);
     const signal = AbortSignal.any([cancel, timeout]);
@@ -273,11 +314,17 @@ export class Engine {
     });
 
     try {
-      const output = await Promise.race([Promise.resolve().then(() => handler(task.config, { signal, attempt })), aborted]);
-      return { ok: true, output: typeof output === 'string' ? output.slice(0, 2000) : null };
+      const returned = await Promise.race([Promise.resolve().then(() => handler(config, { signal, attempt })), aborted]);
+      const summary = typeof returned === 'string' ? returned : returned ? returned.summary : null;
+      const result = returned && typeof returned === 'object' ? returned.result : null;
+      return {
+        ok: true,
+        output: summary === null ? null : redact(summary).slice(0, 2000),
+        result: result === null ? null : redact(result).slice(0, RESULT_LIMIT_BYTES),
+      };
     } catch (err) {
       if (timeout.aborted && !cancel.aborted) return { ok: false, error: `Timed out after ${task.timeoutMs} ms.` };
-      return { ok: false, error: describe(err) };
+      return { ok: false, error: redact(describe(err)) };
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -285,6 +332,7 @@ export class Engine {
 }
 
 function describe(err: unknown): string {
+  // (callers redact secrets from the returned text)
   const message = err instanceof Error ? err.message || err.name : String(err);
   const cause = err instanceof Error && err.cause instanceof Error ? ` (${err.cause.message})` : '';
   return `${message}${cause}`.slice(0, 2000);

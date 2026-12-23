@@ -5,7 +5,7 @@ import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
-import { elapsed, formatDuration, formatTime } from '../format.ts';
+import { elapsed, formatDuration, formatTime, triggerLabel } from '../format.ts';
 import { ATTEMPT_LABEL, Timeline } from '../Timeline.tsx';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
 import { describeTask } from './PipelinePage.tsx';
@@ -29,6 +29,17 @@ function taskDetail(task: TaskRun, run: RunDetail): { text: string; tone: 'error
       return { text: task.error ?? 'Waiting for a free worker slot', tone: 'muted' };
     }
   }
+}
+
+/** JSON is shown indented; anything else as it came. Long responses are cut for display only. */
+function prettyResult(result: string): string {
+  let text = result;
+  try {
+    text = JSON.stringify(JSON.parse(result), null, 2);
+  } catch {
+    // Not JSON.
+  }
+  return text.length > 20_000 ? `${text.slice(0, 20_000)}\n… (${(text.length - 20_000).toLocaleString()} more characters not shown)` : text;
 }
 
 export function RunPage() {
@@ -103,7 +114,7 @@ export function RunPage() {
                   className="btn"
                   onClick={retryFailed}
                   disabled={busy}
-                  title="Continue this run: tasks that succeeded are kept, the rest run again"
+                  title="Continue this run with the task settings it started with: tasks that succeeded are kept, the rest run again. To pick up edits to the pipeline, use Run again."
                 >
                   ↻ Retry unfinished tasks
                 </button>
@@ -120,7 +131,7 @@ export function RunPage() {
       <dl className="facts card">
         <div>
           <dt>Started by</dt>
-          <dd>{run.trigger === 'schedule' ? 'Schedule' : 'Manual'}</dd>
+          <dd>{triggerLabel(run.trigger)}</dd>
         </div>
         <div>
           <dt>Queued</dt>
@@ -173,6 +184,16 @@ export function RunPage() {
         <Dag nodes={nodes} selected={selected} onSelect={select} />
       </section>
 
+      {run.triggerBody !== undefined ? (
+        <section className="card">
+          <h2>Webhook payload</h2>
+          <p className="muted small">
+            What the request that started this run sent. Tasks read it as <code>{'{{trigger.body}}'}</code>.
+          </p>
+          <pre className="code">{run.triggerBody === null ? '(no JSON body)' : JSON.stringify(run.triggerBody, null, 2)}</pre>
+        </section>
+      ) : null}
+
       <section className="card">
         <h2>Timeline</h2>
         <Timeline run={run} now={now} selected={selected} onSelect={select} />
@@ -214,6 +235,12 @@ export function RunPage() {
                     <td className="num nowrap">{elapsed(task.startedAt, task.finishedAt, now)}</td>
                     <td className="detail">
                       <span className={`detail-${detail.tone}`}>{detail.text}</span>
+                      {task.result ? (
+                        <details className="attempts">
+                          <summary>Response ({task.result.length.toLocaleString()} characters)</summary>
+                          <pre className="code">{prettyResult(task.result)}</pre>
+                        </details>
+                      ) : null}
                       {task.attemptLog.length > 1 ? (
                         <details className="attempts">
                           <summary>All {task.attemptLog.length} attempts</summary>

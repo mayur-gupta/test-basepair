@@ -4,7 +4,9 @@ import { after, before, test } from 'node:test';
 import { createApp, EventHub } from '../server/app.ts';
 import { Engine } from '../server/engine.ts';
 import { sleep } from '../server/handlers.ts';
+import { randomBytes } from 'node:crypto';
 import { Scheduler } from '../server/scheduler.ts';
+import { Secrets } from '../server/secrets.ts';
 import { Store } from '../server/store.ts';
 
 // A real HTTP server on a random port, backed by an in-memory database.
@@ -16,7 +18,7 @@ const engine = new Engine(
 );
 const hub = new EventHub();
 const scheduler = new Scheduler(store, engine, (pipeline) => hub.send({ type: 'pipeline.updated', pipeline }));
-const server = createApp(store, engine, hub, scheduler).listen(0);
+const server = createApp(store, engine, hub, scheduler, new Secrets(store, randomBytes(32))).listen(0);
 let base = '';
 
 before(() => {
@@ -131,4 +133,118 @@ test('schedule: set, validate, clear', async () => {
   const off = await call('PUT', `/pipelines/${pipeline.id}/schedule`, { everySeconds: null });
   assert.equal(off.body.schedule, null);
   assert.equal((await call('PUT', '/pipelines/nope/schedule', { everySeconds: 60 })).status, 404);
+});
+
+const httpTask = (id: string, dependsOn: string[], config: Record<string, unknown>) => ({ id, type: 'http', dependsOn, config });
+
+test('unknown fields and misplaced expressions are rejected, not ignored', async () => {
+  const extraTop = await call('POST', '/pipelines', { name: 'x', tasks: [sim('a')], schedule: '0 2 * * *' });
+  assert.equal(extraTop.status, 400);
+  const extraConfig = await call('POST', '/pipelines', { name: 'x', tasks: [httpTask('a', [], { url: 'https://x.test', auth: 'abc' })] });
+  assert.equal(extraConfig.status, 400);
+  const getBody = await call('POST', '/pipelines', { name: 'x', tasks: [httpTask('a', [], { url: 'https://x.test', body: 'hi' })] });
+  assert.match(getBody.body.details[0], /GET request cannot have a body/);
+
+  const notUpstream = await call('POST', '/pipelines', {
+    name: 'x',
+    tasks: [httpTask('a', [], { url: 'https://x.test' }), httpTask('b', [], { url: 'https://x.test/{{tasks.a.output.id}}' })],
+  });
+  assert.equal(notUpstream.status, 400);
+  assert.match(notUpstream.body.details[0], /does not run before it/);
+
+  const ok = await call('POST', '/pipelines', {
+    name: 'x',
+    tasks: [
+      httpTask('a', [], { url: 'https://x.test' }),
+      httpTask('b', ['a'], {
+        url: 'https://{{secrets.HOST}}/{{tasks.a.output.id}}',
+        method: 'POST',
+        headers: { Authorization: 'Bearer {{secrets.TOKEN}}' },
+        body: '{"id": {{trigger.body.id | json}}}',
+        expectedStatus: [200, 201],
+      }),
+    ],
+  });
+  assert.equal(ok.status, 201);
+  assert.deepEqual(ok.body.tasks[0].config, { url: 'https://x.test', method: 'GET', headers: {}, body: null, expectedStatus: [] });
+});
+
+test('webhook: enable, trigger with a payload, regenerate, disable', async () => {
+  const { body: pipeline } = await call('POST', '/pipelines', { name: 'Hook', tasks: [sim('a')] });
+  assert.equal(pipeline.webhookToken, null);
+
+  const enabled = await call('PUT', `/pipelines/${pipeline.id}/webhook`, { enabled: true });
+  const token = enabled.body.webhookToken;
+  assert.ok(token.length >= 32);
+  assert.equal((await call('PUT', `/pipelines/${pipeline.id}/webhook`, { enabled: true })).body.webhookToken, token, 'enabling twice keeps the URL');
+
+  const fired = await call('POST', `/hooks/${token}`, { order: { id: 'o-9' } });
+  assert.equal(fired.status, 202);
+  await engine.whenIdle();
+  const run = (await call('GET', `/runs/${fired.body.runId}`)).body;
+  assert.equal(run.trigger, 'webhook');
+  assert.equal(run.pipelineId, pipeline.id);
+  assert.deepEqual(run.triggerBody, { order: { id: 'o-9' } });
+
+  // No body at all is fine too.
+  const empty = await fetch(`${base}/hooks/${token}`, { method: 'POST' });
+  assert.equal(empty.status, 202);
+  await engine.whenIdle();
+  assert.equal((await call('POST', `/hooks/${token}`, { big: 'x'.repeat(70_000) })).status, 413);
+  assert.equal((await call('POST', '/hooks/not-a-real-token')).status, 404);
+
+  const regenerated = await call('PUT', `/pipelines/${pipeline.id}/webhook`, { enabled: true, regenerate: true });
+  assert.notEqual(regenerated.body.webhookToken, token);
+  assert.equal((await call('POST', `/hooks/${token}`)).status, 404, 'the old URL stops working');
+
+  const disabled = await call('PUT', `/pipelines/${pipeline.id}/webhook`, { enabled: false });
+  assert.equal(disabled.body.webhookToken, null);
+  assert.equal((await call('POST', `/hooks/${regenerated.body.webhookToken}`)).status, 404);
+  assert.equal((await call('PUT', `/pipelines/${pipeline.id}/webhook`, { enabled: 'yes' })).status, 400);
+  assert.equal((await call('PUT', '/pipelines/nope/webhook', { enabled: true })).status, 404);
+});
+
+test('secrets: can be written, listed by name and deleted, but never read back', async () => {
+  assert.equal((await call('PUT', '/secrets/API_KEY', { value: 'sk-test-123' })).status, 204);
+  assert.equal((await call('PUT', '/secrets/API_KEY', { value: 'sk-test-456' })).status, 204, 'replacing is allowed');
+  const list = await call('GET', '/secrets');
+  assert.deepEqual(Object.keys(list.body[0]).sort(), ['name', 'updatedAt']);
+  assert.ok(!JSON.stringify(list.body).includes('sk-test'));
+  assert.equal((await call('GET', '/secrets/API_KEY')).status, 404, 'there is no endpoint that returns a value');
+
+  for (const [name, body] of [
+    ['9starts-with-digit', { value: 'x' }],
+    ['has-dash', { value: 'x' }],
+    ['EMPTY', { value: '' }],
+    ['NO_VALUE', {}],
+    ['EXTRA', { value: 'x', note: 'y' }],
+  ] as const) {
+    assert.equal((await call('PUT', `/secrets/${name}`, body)).status, 400, name);
+  }
+  assert.equal((await call('DELETE', '/secrets/API_KEY')).status, 204);
+  assert.equal((await call('DELETE', '/secrets/API_KEY')).status, 404);
+});
+
+test('schedule: cron with a time zone', async () => {
+  const { body: pipeline } = await call('POST', '/pipelines', { name: 'Cron', tasks: [sim('a')] });
+  const on = await call('PUT', `/pipelines/${pipeline.id}/schedule`, { cron: '0  2 * * *', timeZone: 'Asia/Kolkata' });
+  assert.equal(on.status, 200);
+  assert.deepEqual([on.body.schedule.cron, on.body.schedule.timeZone, on.body.schedule.everySeconds], ['0 2 * * *', 'Asia/Kolkata', null]);
+  const next = new Date(on.body.schedule.nextRunAt);
+  assert.deepEqual([next.getUTCHours(), next.getUTCMinutes()], [20, 30], '02:00 in India is 20:30 UTC');
+  assert.ok(next.getTime() > Date.now());
+
+  const defaulted = await call('PUT', `/pipelines/${pipeline.id}/schedule`, { cron: '*/5 * * * *' });
+  assert.ok(defaulted.body.schedule.timeZone, 'falls back to the server time zone');
+
+  for (const bad of [
+    { cron: 'every day' },
+    { cron: '0 2 * * *', timeZone: 'Mars/Olympus' },
+    { cron: '0 0 31 2 *' },
+    { cron: '0 2 * * *', everySeconds: 60 },
+    { at: '02:00' },
+  ]) {
+    assert.equal((await call('PUT', `/pipelines/${pipeline.id}/schedule`, bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call('PUT', `/pipelines/${pipeline.id}/schedule`, { everySeconds: null })).body.schedule, null);
 });

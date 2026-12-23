@@ -113,8 +113,8 @@ test('scheduler queues due pipelines, skips overlaps, and catches up only once',
   const scheduler = new Scheduler(store, engine, (p) => changed.push(p.id), () => now);
   const pipeline = store.createPipeline('p', [task('a')], now);
 
-  scheduler.setSchedule(pipeline.id, 60);
-  assert.deepEqual(store.getPipeline(pipeline.id)!.schedule, { everySeconds: 60, nextRunAt: now + 60_000 });
+  scheduler.setSchedule(pipeline.id, { everySeconds: 60, cron: null, timeZone: null });
+  assert.deepEqual(store.getPipeline(pipeline.id)!.schedule, { everySeconds: 60, cron: null, timeZone: null, nextRunAt: now + 60_000 });
 
   scheduler.tick();
   assert.equal(store.listRuns(pipeline.id).length, 0, 'not due yet');

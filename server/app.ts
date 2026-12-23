@@ -1,11 +1,14 @@
 // HTTP API and the server-sent-events stream that keeps browsers current.
 
+import { randomBytes } from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { isSecretName } from '../shared/expressions.ts';
 import type { ApiError, PipelineDetail, RunStatus, ServerEvent } from '../shared/types.ts';
 import type { Engine } from './engine.ts';
 import type { Scheduler } from './scheduler.ts';
+import type { Secrets } from './secrets.ts';
 import type { Store } from './store.ts';
-import { validatePipelineInput } from './validation.ts';
+import { validatePipelineInput, validateScheduleInput } from './validation.ts';
 
 /** Fans events out to every connected browser. */
 export class EventHub {
@@ -44,7 +47,11 @@ export class EventHub {
 
 const RUN_STATUSES: RunStatus[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
 
-export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler: Scheduler) {
+/** Largest webhook payload kept with a run. */
+const WEBHOOK_BODY_LIMIT = 64 * 1024;
+const SERVER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
+export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler: Scheduler, secrets: Secrets) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
@@ -90,13 +97,61 @@ export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler
   });
 
   api.put('/pipelines/:id/schedule', (req, res) => {
-    const every = req.body?.everySeconds;
-    if (every !== null && !(Number.isInteger(every) && every >= 10 && every <= 7 * 86_400)) {
-      return fail(res, 400, 'everySeconds must be null (off) or a whole number from 10 to 604800.');
+    if (!store.getPipeline(req.params.id)) return fail(res, 404, 'Pipeline not found.');
+    const result = validateScheduleInput(req.body, SERVER_TIME_ZONE);
+    if (!result.ok) return fail(res, 400, 'The schedule is not valid.', result.errors);
+    res.json(scheduler.setSchedule(req.params.id, result.rule));
+  });
+
+  // Turns the pipeline's webhook on or off. The token is the only thing that
+  // protects the trigger URL, so it can be replaced if it leaks.
+  api.put('/pipelines/:id/webhook', (req, res) => {
+    const current = store.getPipeline(req.params.id);
+    if (!current) return fail(res, 404, 'Pipeline not found.');
+    const { enabled, regenerate, ...unknown } = req.body ?? {};
+    if (typeof enabled !== 'boolean' || (regenerate !== undefined && typeof regenerate !== 'boolean') || Object.keys(unknown).length > 0) {
+      return fail(res, 400, 'Send { "enabled": true or false } and optionally "regenerate": true for a new URL.');
     }
-    const pipeline = scheduler.setSchedule(req.params.id, every);
-    if (!pipeline) return fail(res, 404, 'Pipeline not found.');
+    const token = !enabled ? null : current.webhookToken && !regenerate ? current.webhookToken : randomBytes(24).toString('base64url');
+    const pipeline = store.setWebhookToken(current.id, token)!;
+    hub.send({ type: 'pipeline.updated', pipeline });
     res.json(pipeline);
+  });
+
+  // The webhook itself: whoever has the URL can start a run. A JSON body is
+  // kept with the run and is available to tasks as {{trigger.body}}.
+  api.post('/hooks/:token', (req, res) => {
+    const pipeline = store.getPipelineByWebhookToken(req.params.token);
+    if (!pipeline) return fail(res, 404, 'Unknown webhook URL.');
+    const body = req.body === undefined ? null : req.body;
+    if (JSON.stringify(body).length > WEBHOOK_BODY_LIMIT) {
+      return fail(res, 413, `The payload is too large (${WEBHOOK_BODY_LIMIT / 1024} KB at most).`);
+    }
+    const run = engine.enqueue(pipeline.id, 'webhook', body)!;
+    res.status(202).json({ runId: run.id, number: run.number, pipelineId: pipeline.id });
+  });
+
+  // Secrets: names can be listed, values can only be written.
+  api.get('/secrets', (_req, res) => {
+    res.json(secrets.list());
+  });
+
+  api.put('/secrets/:name', (req, res) => {
+    const { name } = req.params;
+    if (!isSecretName(name)) {
+      return fail(res, 400, 'A secret name starts with a letter or "_" and contains only letters, digits and "_" (64 characters at most).');
+    }
+    const { value, ...unknown } = req.body ?? {};
+    if (typeof value !== 'string' || value.length === 0 || value.length > 8192 || Object.keys(unknown).length > 0) {
+      return fail(res, 400, 'Send { "value": "..." } with 1 to 8192 characters.');
+    }
+    secrets.set(name, value);
+    res.status(204).end();
+  });
+
+  api.delete('/secrets/:name', (req, res) => {
+    if (!secrets.delete(req.params.name)) return fail(res, 404, 'Secret not found.');
+    res.status(204).end();
   });
 
   api.delete('/pipelines/:id', (req, res) => {

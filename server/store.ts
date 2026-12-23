@@ -16,6 +16,8 @@ import type {
   RunStatus,
   RunSummary,
   RunTrigger,
+  Schedule,
+  SecretInfo,
   TaskAttempt,
   TaskDefinition,
   TaskRun,
@@ -93,7 +95,29 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX task_attempts_by_run ON task_attempts (run_id, id);
   `,
+  `
+  -- Cron schedules, webhook triggers, task results and stored secrets.
+  ALTER TABLE pipelines ADD COLUMN schedule_cron TEXT;
+  ALTER TABLE pipelines ADD COLUMN schedule_tz TEXT;
+  ALTER TABLE pipelines ADD COLUMN webhook_token TEXT;
+  CREATE UNIQUE INDEX pipelines_by_webhook ON pipelines (webhook_token) WHERE webhook_token IS NOT NULL;
+
+  -- JSON: the payload of the webhook call that started the run.
+  ALTER TABLE runs ADD COLUMN trigger_data TEXT;
+  -- What the task returned, for later tasks to use.
+  ALTER TABLE task_runs ADD COLUMN result TEXT;
+
+  -- Values are encrypted before they get here (see secrets.ts).
+  CREATE TABLE secrets (
+    name        TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL
+  );
+  `,
 ];
+
+/** How a schedule repeats, without its next run time. */
+export type ScheduleRule = Pick<Schedule, 'everySeconds' | 'cron' | 'timeZone'>;
 
 type Row = Record<string, any>;
 
@@ -174,7 +198,7 @@ export class Store {
   // ---- pipelines --------------------------------------------------------
 
   createPipeline(name: string, tasks: TaskDefinition[], now: number): Pipeline {
-    const pipeline: Pipeline = { id: newId(), name, tasks, createdAt: now, schedule: null };
+    const pipeline: Pipeline = { id: newId(), name, tasks, createdAt: now, schedule: null, webhookToken: null };
     this.run(
       'INSERT INTO pipelines (id, name, tasks, created_at) VALUES (?, ?, ?, ?)',
       pipeline.id,
@@ -191,18 +215,35 @@ export class Store {
     return this.getPipeline(id);
   }
 
-  /** `everySeconds = null` turns the schedule off. */
-  setSchedule(id: string, everySeconds: number | null, nextRunAt: number | null): Pipeline | null {
-    this.run('UPDATE pipelines SET schedule_every_s = ?, next_run_at = ? WHERE id = ?', everySeconds, nextRunAt, id);
+  /** `rule = null` turns the schedule off. */
+  setSchedule(id: string, rule: ScheduleRule | null, nextRunAt: number | null): Pipeline | null {
+    this.run(
+      'UPDATE pipelines SET schedule_every_s = ?, schedule_cron = ?, schedule_tz = ?, next_run_at = ? WHERE id = ?',
+      rule?.everySeconds ?? null,
+      rule?.cron ?? null,
+      rule?.timeZone ?? null,
+      rule ? nextRunAt : null,
+      id,
+    );
     return this.getPipeline(id);
   }
 
   /** Scheduled pipelines whose next run time has passed. */
   duePipelines(now: number): Pipeline[] {
-    return this.all(
-      'SELECT * FROM pipelines WHERE schedule_every_s IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at',
-      now,
-    ).map(toPipeline);
+    return this.all('SELECT * FROM pipelines WHERE next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at', now).map(
+      toPipeline,
+    );
+  }
+
+  /** `token = null` turns the webhook off. */
+  setWebhookToken(id: string, token: string | null): Pipeline | null {
+    this.run('UPDATE pipelines SET webhook_token = ? WHERE id = ?', token, id);
+    return this.getPipeline(id);
+  }
+
+  getPipelineByWebhookToken(token: string): Pipeline | null {
+    const row = this.get('SELECT * FROM pipelines WHERE webhook_token = ?', token);
+    return row ? toPipeline(row) : null;
   }
 
   getPipeline(id: string): Pipeline | null {
@@ -233,17 +274,19 @@ export class Store {
 
   // ---- runs -------------------------------------------------------------
 
-  createRun(pipeline: Pipeline, now: number, trigger: RunTrigger = 'manual'): RunDetail {
+  /** `triggerBody` is the webhook payload; leave it undefined for other runs. */
+  createRun(pipeline: Pipeline, now: number, trigger: RunTrigger = 'manual', triggerBody?: unknown): RunDetail {
     const id = newId();
     this.transaction(() => {
       const next = this.get('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM runs WHERE pipeline_id = ?', pipeline.id);
       this.run(
-        "INSERT INTO runs (id, pipeline_id, number, status, created_at, triggered_by) VALUES (?, ?, ?, 'queued', ?, ?)",
+        "INSERT INTO runs (id, pipeline_id, number, status, created_at, triggered_by, trigger_data) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
         id,
         pipeline.id,
         Number(next!.n),
         now,
         trigger,
+        triggerBody === undefined ? null : JSON.stringify(triggerBody),
       );
       pipeline.tasks.forEach((task, position) => {
         this.run(
@@ -306,7 +349,9 @@ export class Store {
     const tasks = this.all('SELECT * FROM task_runs WHERE run_id = ? ORDER BY position', id).map((t) =>
       toTaskRun(t, attempts.get(t.task_id) ?? []),
     );
-    return { ...this.toSummary(row), tasks };
+    const detail: RunDetail = { ...this.toSummary(row), tasks };
+    if (row.trigger_data !== null && row.trigger_data !== undefined) detail.triggerBody = JSON.parse(row.trigger_data);
+    return detail;
   }
 
   listRuns(pipelineId: string, limit = 50): RunSummary[] {
@@ -397,7 +442,7 @@ export class Store {
       if (applied) {
         this.run(
           `UPDATE task_runs
-           SET status = 'pending', attempts = 0, started_at = NULL, finished_at = NULL, error = NULL, output = NULL
+           SET status = 'pending', attempts = 0, started_at = NULL, finished_at = NULL, error = NULL, output = NULL, result = NULL
            WHERE run_id = ? AND status IN ('failed', 'skipped', 'cancelled')`,
           runId,
         );
@@ -434,16 +479,17 @@ export class Store {
     runId: string,
     taskId: string,
     status: Extract<TaskStatus, 'succeeded' | 'failed' | 'cancelled'>,
-    result: { error?: string | null; output?: string | null },
+    result: { error?: string | null; output?: string | null; result?: string | null },
     now: number,
   ): boolean {
     return this.run(
-      `UPDATE task_runs SET status = ?, finished_at = ?, error = ?, output = ?
+      `UPDATE task_runs SET status = ?, finished_at = ?, error = ?, output = ?, result = ?
        WHERE run_id = ? AND task_id = ? AND status = 'running'`,
       status,
       now,
       result.error ?? null,
       result.output ?? null,
+      result.result ?? null,
       runId,
       taskId,
     );
@@ -458,6 +504,32 @@ export class Store {
       runId,
       taskId,
     );
+  }
+
+  // ---- secrets (values arrive already encrypted) -------------------------
+
+  listSecrets(): SecretInfo[] {
+    return this.all('SELECT name, updated_at FROM secrets ORDER BY name').map((row) => ({
+      name: row.name,
+      updatedAt: Number(row.updated_at),
+    }));
+  }
+
+  getSecret(name: string): string | null {
+    return this.get('SELECT value FROM secrets WHERE name = ?', name)?.value ?? null;
+  }
+
+  putSecret(name: string, encrypted: string, now: number): void {
+    this.run(
+      'INSERT INTO secrets (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+      name,
+      encrypted,
+      now,
+    );
+  }
+
+  deleteSecret(name: string): boolean {
+    return this.run('DELETE FROM secrets WHERE name = ?', name);
   }
 
   // ---- attempt log ------------------------------------------------------
@@ -522,9 +594,15 @@ function toPipeline(row: Row): Pipeline {
     tasks: JSON.parse(row.tasks),
     createdAt: Number(row.created_at),
     schedule:
-      row.schedule_every_s === null || row.schedule_every_s === undefined
+      row.next_run_at === null || row.next_run_at === undefined
         ? null
-        : { everySeconds: Number(row.schedule_every_s), nextRunAt: Number(row.next_run_at) },
+        : {
+            everySeconds: nullableNumber(row.schedule_every_s),
+            cron: row.schedule_cron ?? null,
+            timeZone: row.schedule_tz ?? null,
+            nextRunAt: Number(row.next_run_at),
+          },
+    webhookToken: row.webhook_token ?? null,
   };
 }
 
@@ -542,6 +620,7 @@ function toTaskRun(row: Row, attemptLog: TaskAttempt[]): TaskRun {
     finishedAt: nullableNumber(row.finished_at),
     error: row.error ?? null,
     output: row.output ?? null,
+    result: row.result ?? null,
     attemptLog,
   };
 }

@@ -4,11 +4,11 @@ import type { PipelineListItem, RunDetail, RunSummary, ServerEvent } from '../..
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
-import { elapsed, formatInterval, formatRelative } from '../format.ts';
+import { describeSchedule, elapsed, formatRelative } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
 
 export function toSummary(run: RunDetail): RunSummary {
-  const { tasks: _tasks, ...summary } = run;
+  const { tasks: _tasks, triggerBody: _triggerBody, ...summary } = run;
   return summary;
 }
 
@@ -102,7 +102,8 @@ export function PipelinesPage() {
                       <div className="muted small">
                         {p.tasks.length} {p.tasks.length === 1 ? 'task' : 'tasks'} · {p.runCount}{' '}
                         {p.runCount === 1 ? 'run' : 'runs'}
-                        {p.schedule ? ` · runs ${formatInterval(p.schedule.everySeconds)}` : ''}
+                        {p.schedule ? ` · runs ${describeSchedule(p.schedule)}` : ''}
+                        {p.webhookToken ? ' · webhook' : ''}
                       </div>
                     </td>
                     {run ? (

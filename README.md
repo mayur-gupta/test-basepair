@@ -28,7 +28,7 @@ Other commands:
 | `npm test` | Engine, scheduler, storage, validation and HTTP API tests (Node's built-in test runner) |
 | `npm run typecheck` | TypeScript check of server, shared code, tests and UI |
 
-Settings are environment variables: `PORT` (default 3000), `HOST` (default `127.0.0.1`, so the app is reachable from this machine only), `DATA_DIR` (default `./data`), `MAX_CONCURRENT_TASKS` (default 4). To start from scratch, stop the server and delete `./data`.
+Settings are environment variables: `PORT` (default 3000), `HOST` (default `127.0.0.1`, so the app is reachable from this machine only), `DATA_DIR` (default `./data`), `MAX_CONCURRENT_TASKS` (default 4), `SECRETS_KEY` (optional; see Secrets below). To start from scratch, stop the server and delete `./data`.
 
 One server per data folder: a second copy pointed at the same folder refuses to start. To run two side by side, give each its own, e.g. `DATA_DIR=./data2 PORT=3001 npm start`.
 
@@ -39,8 +39,10 @@ One server per data folder: a second copy pointed at the same folder refuses to 
 - **Pipeline page**: the task graph, the definition, and the run history, with the same run, cancel and delete actions. It also shows the success rate, the average duration of successful runs and the last failure, and has:
   - **Edit**: change the name or tasks. Runs that already exist keep the tasks they started with.
   - **Duplicate**: open the builder pre-filled with a copy.
-  - **Schedule**: run the pipeline automatically at a fixed interval (30 seconds to once a day). A scheduled turn is skipped if the previous run is still going.
+  - **Schedule**: run the pipeline automatically, either at a fixed interval (30 seconds to once a day) or at set times with a cron expression in a time zone you pick, such as `0 2 * * *` for every day at 02:00. The page previews the next three runs before you save. A scheduled turn is skipped if the previous run is still going.
+  - **Webhook trigger**: turn it on to get an address; a POST request to it starts a run, and the JSON sent with it is available to the tasks. The address can be replaced or turned off.
 - **Run history**: every run of every pipeline, newest first, updating live. Filter by status and pipeline (the filters are in the URL, so a view can be bookmarked) and page through older runs.
+- **Secrets**: store API keys and tokens by name so they do not have to be typed into tasks. Values can be added, replaced and deleted, but never read back.
 - **Run page**: the graph coloured by task state, and a table with each task's status, attempts, start time, finish time, duration, and what happened: the error if it failed, which upstream task caused it to be skipped, or what it is waiting for. A summary at the top names the failed tasks. A run in progress can be cancelled.
   - **Timeline**: one bar per attempt on a shared time axis, so it is visible what ran in parallel and where the time went.
   - **Attempt history**: a task that ran more than once lists every attempt with its own error.
@@ -49,9 +51,31 @@ One server per data folder: a second copy pointed at the same folder refuses to 
 A task is one of two types:
 
 - **Simulated work**: takes a set time and fails with a set probability. This is what makes it easy to exercise ordering, concurrency, retries and failure handling.
-- **HTTP request**: calls a URL and fails on a network error or non-2xx response.
+- **HTTP request**: GET, POST, PUT, PATCH or DELETE with your own headers and body. It fails on a network error or an unexpected status (any non-2xx by default, or the codes you list). The response body is kept (up to 64 KB), shown on the run page, and available to later tasks.
 
 Each task also has a retry count and a per-attempt time limit.
+
+### Passing data between tasks
+
+The URL, headers and body of an HTTP request can contain expressions, which are filled in when the task runs:
+
+| Expression | Value |
+| --- | --- |
+| `{{tasks.fetch_user.output}}` | The whole response of the task `fetch_user` |
+| `{{tasks.fetch_user.output.address.city}}` | One field of a JSON response (`items.0.id` reaches into a list) |
+| `{{trigger.body.orderId}}` | A field of the JSON sent to the pipeline's webhook |
+| `{{secrets.API_KEY}}` | A stored secret |
+| `{{run.id}}`, `{{run.number}}` | The run itself |
+
+Add `| json` to write a value as a JSON literal, quoted and escaped, which is what you want inside a JSON body: `{"name": {{tasks.fetch_user.output.name | json}}}`. Without it the value is inserted as plain text.
+
+A task can only use the output of tasks that run before it (directly or through other tasks); anything else is rejected when the pipeline is saved. If a value turns out not to exist when the task runs (the run was not started by a webhook, the secret was deleted, the response was not JSON), the task fails at once with the reason and its retries are not used, since trying again cannot help.
+
+### Secrets
+
+Secret values are encrypted (AES-256-GCM) before they are stored and decrypted only at the moment a task uses them. No API returns a value, a run stores the task as written (`{{secrets.API_KEY}}`, never the value), and the value is blanked out of the task's response, summary and error before those are saved.
+
+The encryption key is created on first start in `data/secrets.key`. That protects a copy of the database on its own, not a copy of the whole data folder. To keep the key elsewhere, set `SECRETS_KEY` to 32 random bytes in base64 (`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`). If the key is lost or changed, saved secrets cannot be read and have to be entered again.
 
 ## How it works
 
@@ -63,9 +87,10 @@ server/
   scheduler.ts    starts scheduled pipelines when they are due
   store.ts        SQLite persistence (the only module that touches the database)
   handlers.ts     what each task type does
+  secrets.ts      encrypted secret storage
   validation.ts   request validation
   seed.ts         example pipelines
-shared/           types and graph logic used by both server and UI
+shared/           types, graph logic, cron and expressions, used by both server and UI
 web/src/          React UI
 test/             engine, scheduler, storage, validation and API tests
 ```
@@ -97,7 +122,7 @@ One Node process serves the API, the event stream and the UI.
 
 Each run stores its own copy of the task graph, so a run stays readable and resumable regardless of what later happens to the pipeline.
 
-**Schedules.** A pipeline's interval and next run time are stored with it, and a one-second timer queues whatever is due. Nothing is kept in memory, so schedules survive a restart. After downtime a pipeline runs once, not once per missed interval.
+**Schedules.** A pipeline's schedule and next run time are stored with it, and a one-second timer queues whatever is due. Nothing is kept in memory, so schedules survive a restart. After downtime a pipeline runs once, not once per missed turn. Cron expressions have the usual five fields (lists, ranges, steps, and month and weekday names) and are evaluated on the wall clock of the chosen time zone.
 
 **Database upgrades.** Schema changes are a numbered list in `store.ts`; a database records how many it has applied and runs the rest when opened, so data from an earlier version of the app keeps working.
 
@@ -109,7 +134,12 @@ Each run stores its own copy of the task graph, so a run stays readable and resu
 | `POST /api/pipelines` | Create a pipeline |
 | `GET /api/pipelines/:id` | Pipeline with its run history |
 | `PUT /api/pipelines/:id` | Replace a pipeline's name and tasks |
-| `PUT /api/pipelines/:id/schedule` | `{ "everySeconds": 300 }` to schedule (10 to 604800), `{ "everySeconds": null }` to turn off |
+| `PUT /api/pipelines/:id/schedule` | `{ "everySeconds": 300 }` (10 to 604800), or `{ "cron": "0 2 * * *", "timeZone": "Europe/Berlin" }`, or `{ "everySeconds": null }` to turn off |
+| `PUT /api/pipelines/:id/webhook` | `{ "enabled": true }` to turn the webhook on (add `"regenerate": true` for a new address), `{ "enabled": false }` to turn it off |
+| `POST /api/hooks/:token` | The webhook: starts a run. An optional JSON body (64 KB at most) becomes `{{trigger.body}}` |
+| `GET /api/secrets` | Secret names and when they last changed |
+| `PUT /api/secrets/:name` | `{ "value": "..." }` to add or replace a secret |
+| `DELETE /api/secrets/:name` | Delete a secret |
 | `DELETE /api/pipelines/:id` | Delete a pipeline and its history (refused while a run is active) |
 | `POST /api/pipelines/:id/runs` | Queue a run |
 | `GET /api/runs` | Run history across pipelines. Query: `status`, `pipelineId`, `limit` (max 100), `offset` |
@@ -117,6 +147,8 @@ Each run stores its own copy of the task graph, so a run stays readable and resu
 | `POST /api/runs/:id/cancel` | Cancel a run |
 | `POST /api/runs/:id/retry` | Continue a failed or cancelled run from the tasks that did not succeed |
 | `GET /api/events` | Server-sent-events stream |
+
+Fields the API does not know are rejected with an error, not ignored.
 
 Creating a pipeline:
 
@@ -126,7 +158,7 @@ Creating a pipeline:
   "tasks": [
     { "id": "fetch", "type": "simulate", "config": { "durationMs": 1500, "failureRate": 0 } },
     { "id": "resize", "type": "simulate", "dependsOn": ["fetch"] },
-    { "id": "scan", "type": "http", "config": { "url": "https://example.com/scan" }, "dependsOn": ["fetch"], "retries": 2, "timeoutMs": 10000 },
+    { "id": "scan", "type": "http", "config": { "url": "https://example.com/scan", "method": "POST", "headers": { "Authorization": "Bearer {{secrets.SCAN_KEY}}" }, "body": "{\"file\": {{trigger.body.file | json}}}", "expectedStatus": [200, 202] }, "dependsOn": ["fetch"], "retries": 2, "timeoutMs": 10000 },
     { "id": "publish", "type": "simulate", "dependsOn": ["resize", "scan"] }
   ]
 }
@@ -140,13 +172,19 @@ Creating a pipeline:
 
 **Resume after a crash means at-least-once execution.** A task interrupted by a restart runs again from the start, so real task implementations would need to be idempotent. The alternative, failing interrupted tasks, is safer for non-idempotent work but turns every deploy into failed runs. A per-task choice would be the right eventual answer.
 
-**Tasks are simulated or HTTP calls, not arbitrary code.** The exercise is about orchestration, so the effort went there. Adding a task type is one handler function plus its config schema. Running user-supplied shell commands from a web form was deliberately left out.
+**Tasks are simulated or HTTP calls, not arbitrary code.** The HTTP task is complete enough to call real APIs, and adding a task type is one handler function plus its config schema. Running user-supplied shell commands from a web form was deliberately left out: it needs isolation from the server that this single process does not have.
+
+**Expressions are substitution, not a language.** There are lookups and one `| json` filter; no arithmetic, conditions or loops. Only HTTP tasks produce output, text responses are passed whole, and a response over 64 KB is cut off, which breaks JSON field lookups on it. Values are inserted as written, so building a URL from data means the data must already be safe for a URL.
+
+**Secret redaction is exact-match.** The stored value is removed from what a task reports, but a service that echoes it back transformed (base64, as in Basic auth, or URL-encoded) would not be caught. Secrets are shared by all pipelines.
+
+**A webhook address is its own password.** There is no signature check or sender allow-list; anyone holding the address can start runs, which is why it can be replaced. Calls are not rate-limited and each one queues a run. Because the server listens on this machine only by default, other systems can reach the webhook only if `HOST` is changed.
 
 **Fixed failure policy.** A failure stops its own branch and nothing else. There is no fail-fast option and no "run even if upstream failed" for cleanup tasks.
 
 **Retrying continues the same run.** That keeps one record per execution and preserves finished work, but the run's start time is its first start, so a run retried an hour later shows an hour's duration, with the gap visible in the timeline. It also uses the task definitions the run started with, not later edits; "Run again" picks up edits.
 
-**Schedules are fixed intervals, not cron.** "Every 15 minutes" covers the common case with no expression parser and no time-zone questions; "at 02:00 on weekdays" is not expressible. Intervals are measured from when a run was queued, so they drift by up to the one-second timer tick, and a turn that falls while the previous run is still going is skipped, not queued.
+**Cron follows the wall clock, including clock changes.** A time skipped when clocks go forward does not run that day, and a time repeated when they go back runs twice. Seconds and year fields, and extensions such as `L` or `#`, are not supported. A turn that falls while the previous run is still going is skipped, not queued. Interval schedules are measured from when the last turn fired and drift by up to the one-second timer tick.
 
 **Edits are not versioned.** Saving replaces the definition. Past runs stay correct because they carry their own copy of the graph, but there is no history of what the pipeline used to be and no undo.
 
@@ -154,7 +192,7 @@ Creating a pipeline:
 
 **The single-server check uses a lock file holding the process id.** It clears itself after a crash, but in the rare case that the operating system has given the old id to an unrelated program, the app will refuse to start until `data/server.lock` is deleted.
 
-**Server-sent events with full snapshots.** SSE is one-directional, runs over plain HTTP and reconnects by itself, which is all this needs. Sending the whole run on each change keeps the client trivial and self-correcting, at the price of larger messages; very large pipelines would want deltas. Every browser receives every event because there are no users to scope them to.
+**Server-sent events with full snapshots.** SSE is one-directional, runs over plain HTTP and reconnects by itself, which is all this needs. Sending the whole run on each change keeps the client trivial and self-correcting, at the price of larger messages, more so now that snapshots carry task responses; very large pipelines would want deltas. Every browser receives every event because there are no users to scope them to.
 
 **A timeout stops waiting, not necessarily the work.** The engine moves on when the time limit passes. Handlers that honour the abort signal (both built-in ones do) stop too; one that ignored it would keep running in the background with its result discarded.
 
@@ -164,6 +202,6 @@ Creating a pipeline:
 
 **No accounts.** "My pipelines" is everything in this instance.
 
-**Tests cover the server, not the UI.** The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, and the API over real HTTP (every endpoint except the event stream). Not covered by tests: the event stream, the HTTP task type actually calling a URL (only its validation), and startup wiring (the single-server lock, shutdown). The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
+**Tests cover the server, not the UI.** The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, and the API over real HTTP (every endpoint except the event stream). Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
 
 **The graph view is a simple layered layout.** It orders nodes to reduce crossings and routes long edges around boxes, but it will not untangle a large dense graph, and there is no zoom or pan.

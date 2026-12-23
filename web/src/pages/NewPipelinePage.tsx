@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { validateGraph } from '../../../shared/dag.ts';
-import type { HttpConfig, Pipeline, SimulateConfig, TaskDefinition, TaskType } from '../../../shared/types.ts';
+import type { HttpConfig, HttpMethod, Pipeline, SimulateConfig, TaskDefinition, TaskType } from '../../../shared/types.ts';
 import { api, RequestError } from '../api.ts';
 import { ErrorNotice, Loading } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
@@ -19,7 +19,12 @@ interface Draft {
   durationSec: string;
   failurePct: string;
   url: string;
-  method: 'GET' | 'POST';
+  method: HttpMethod;
+  /** One "Name: value" per line. */
+  headers: string;
+  body: string;
+  /** Comma-separated status codes; blank means any 2xx. */
+  expectedStatus: string;
   retries: string;
   timeoutSec: string;
 }
@@ -34,6 +39,9 @@ const draft = (overrides: Partial<Draft> = {}): Draft => ({
   failurePct: '0',
   url: '',
   method: 'GET',
+  headers: '',
+  body: '',
+  expectedStatus: '',
   retries: '0',
   timeoutSec: '30',
   ...overrides,
@@ -52,7 +60,17 @@ function toDrafts(tasks: TaskDefinition[]): Draft[] {
   const rows = tasks.map((task) => {
     if (task.type === 'http') {
       const config = task.config as HttpConfig;
-      return draft({ id: task.id, type: 'http', url: config.url, method: config.method });
+      return draft({
+        id: task.id,
+        type: 'http',
+        url: config.url,
+        method: config.method,
+        headers: Object.entries(config.headers ?? {})
+          .map(([name, value]) => `${name}: ${value}`)
+          .join('\n'),
+        body: config.body ?? '',
+        expectedStatus: (config.expectedStatus ?? []).join(', '),
+      });
     }
     const config = task.config as SimulateConfig;
     return draft({
@@ -71,6 +89,10 @@ function toDrafts(tasks: TaskDefinition[]): Draft[] {
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_.-]+$/;
+const METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+const headerLines = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
+const statusCodes = (text: string) => text.split(/[\s,]+/).filter(Boolean);
 
 /** Problems the user needs to fix before the pipeline can be saved. */
 function findProblems(name: string, tasks: Draft[]): string[] {
@@ -85,8 +107,14 @@ function findProblems(name: string, tasks: Draft[]): string[] {
       const pct = Number(t.failurePct);
       if (t.durationSec === '' || !(duration >= 0 && duration <= 600)) problems.push(`${label}: duration must be 0–600 seconds.`);
       if (t.failurePct === '' || !(pct >= 0 && pct <= 100)) problems.push(`${label}: failure chance must be 0–100%.`);
-    } else if (!/^https?:\/\/\S+$/.test(t.url.trim())) {
-      problems.push(`${label}: enter a URL starting with http:// or https://.`);
+    } else {
+      if (!/^https?:\/\/\S+$/.test(t.url.trim())) problems.push(`${label}: enter a URL starting with http:// or https://.`);
+      for (const line of headerLines(t.headers)) {
+        if (!/^[^\s:]+:\s*\S/.test(line)) problems.push(`${label}: write each header as "Name: value" (problem with "${line.slice(0, 40)}").`);
+      }
+      if (statusCodes(t.expectedStatus).some((code) => !/^[1-5]\d\d$/.test(code))) {
+        problems.push(`${label}: expected status must be codes like 200, separated by commas.`);
+      }
     }
     const retries = Number(t.retries);
     if (!Number.isInteger(retries) || retries < 0 || retries > 10) problems.push(`${label}: retries must be a whole number from 0 to 10.`);
@@ -114,7 +142,18 @@ function toPayload(name: string, tasks: Draft[]) {
       config:
         t.type === 'simulate'
           ? { durationMs: Math.round(Number(t.durationSec) * 1000), failureRate: Number(t.failurePct) / 100 }
-          : { url: t.url.trim(), method: t.method },
+          : {
+              url: t.url.trim(),
+              method: t.method,
+              headers: Object.fromEntries(
+                headerLines(t.headers).map((line) => {
+                  const colon = line.indexOf(':');
+                  return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
+                }),
+              ),
+              body: t.method === 'GET' || !t.body.trim() ? null : t.body,
+              expectedStatus: statusCodes(t.expectedStatus).map(Number),
+            },
     })),
   };
 }
@@ -241,6 +280,30 @@ function PipelineForm({ mode, source }: { mode: Mode; source?: Pipeline }) {
         <p className="muted small">
           A task starts once every task it runs after has succeeded. Tasks that do not depend on each other run at the same time.
         </p>
+        <details className="hint small">
+          <summary>Using values from earlier tasks, webhooks and secrets</summary>
+          <p>The URL, headers and body of an HTTP request can contain these, filled in when the task runs:</p>
+          <ul>
+            <li>
+              <code>{'{{tasks.fetch_user.output}}'}</code> the response of the task <span className="mono">fetch_user</span>, or one field of
+              a JSON response: <code>{'{{tasks.fetch_user.output.address.city}}'}</code>. The task must be listed under “Runs after”,
+              directly or through another task.
+            </li>
+            <li>
+              <code>{'{{trigger.body.orderId}}'}</code> a field of the JSON sent to the pipeline’s webhook.
+            </li>
+            <li>
+              <code>{'{{secrets.API_KEY}}'}</code> a value saved on the Secrets page.
+            </li>
+            <li>
+              <code>{'{{run.id}}'}</code> and <code>{'{{run.number}}'}</code>.
+            </li>
+            <li>
+              Inside a JSON body, add <code>| json</code> so text is quoted and escaped for you:{' '}
+              <code>{'{"name": {{tasks.fetch_user.output.name | json}}}'}</code>
+            </li>
+          </ul>
+        </details>
         <ol className="task-list">
           {tasks.map((task, index) => {
             const others = tasks.filter((t) => t.key !== task.key);
@@ -296,13 +359,14 @@ function PipelineForm({ mode, source }: { mode: Mode; source?: Pipeline }) {
                     <>
                       <label className="field field-narrow">
                         <span className="field-label">Method</span>
-                        <select className="input" value={task.method} onChange={(e) => update(task.key, { method: e.target.value as 'GET' | 'POST' })}>
-                          <option>GET</option>
-                          <option>POST</option>
+                        <select className="input" value={task.method} onChange={(e) => update(task.key, { method: e.target.value as HttpMethod })}>
+                          {METHODS.map((method) => (
+                            <option key={method}>{method}</option>
+                          ))}
                         </select>
                       </label>
                       <label className="field field-grow">
-                        <span className="field-label">URL (fails unless the response is 2xx)</span>
+                        <span className="field-label">URL</span>
                         <input
                           className="input"
                           type="url"
@@ -348,6 +412,44 @@ function PipelineForm({ mode, source }: { mode: Mode; source?: Pipeline }) {
                     ✕
                   </button>
                 </div>
+                {task.type === 'http' ? (
+                  <div className="task-row task-extra">
+                    <label className="field field-grow">
+                      <span className="field-label">Headers (one per line, Name: value)</span>
+                      <textarea
+                        className="input mono"
+                        rows={2}
+                        value={task.headers}
+                        onChange={(e) => update(task.key, { headers: e.target.value })}
+                        placeholder={'Authorization: Bearer {{secrets.API_KEY}}'}
+                        spellCheck={false}
+                      />
+                    </label>
+                    {task.method === 'GET' ? null : (
+                      <label className="field field-grow">
+                        <span className="field-label">Body</span>
+                        <textarea
+                          className="input mono"
+                          rows={2}
+                          value={task.body}
+                          onChange={(e) => update(task.key, { body: e.target.value })}
+                          placeholder={'{"id": {{trigger.body.orderId | json}}}'}
+                          spellCheck={false}
+                        />
+                      </label>
+                    )}
+                    <label className="field">
+                      <span className="field-label">Expected status (blank = any 2xx)</span>
+                      <input
+                        className="input"
+                        value={task.expectedStatus}
+                        onChange={(e) => update(task.key, { expectedStatus: e.target.value })}
+                        placeholder="200, 201"
+                        inputMode="numeric"
+                      />
+                    </label>
+                  </div>
+                ) : null}
                 {others.length > 0 ? (
                   <div className="deps" role="group" aria-label={`Tasks that ${task.id.trim() || `task ${index + 1}`} runs after`}>
                     <span className="field-label">Runs after</span>

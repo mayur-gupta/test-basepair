@@ -9,9 +9,17 @@ export interface SimulateConfig {
   failureRate: number;
 }
 
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+/** The url, header values and body may contain {{expressions}}. */
 export interface HttpConfig {
   url: string;
-  method: 'GET' | 'POST';
+  method: HttpMethod;
+  headers: Record<string, string>;
+  /** Sent as the request body; null for none. */
+  body: string | null;
+  /** Status codes that count as success. Empty means any 2xx. */
+  expectedStatus: number[];
 }
 
 export interface TaskDefinition {
@@ -26,10 +34,20 @@ export interface TaskDefinition {
   timeoutMs: number;
 }
 
-/** Runs the pipeline automatically at a fixed interval. */
+/** Runs the pipeline automatically: at a fixed interval, or on a cron expression. */
 export interface Schedule {
-  everySeconds: number;
+  /** Set for interval schedules, null for cron schedules. */
+  everySeconds: number | null;
+  /** Set for cron schedules: "minute hour day-of-month month day-of-week". */
+  cron: string | null;
+  /** IANA time zone the cron expression is read in, e.g. "Europe/Berlin". */
+  timeZone: string | null;
   nextRunAt: number;
+}
+
+export interface SecretInfo {
+  name: string;
+  updatedAt: number;
 }
 
 export interface Pipeline {
@@ -38,6 +56,8 @@ export interface Pipeline {
   tasks: TaskDefinition[];
   createdAt: number;
   schedule: Schedule | null;
+  /** When set, POST /api/hooks/<token> starts a run. */
+  webhookToken: string | null;
 }
 
 export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -56,7 +76,7 @@ export interface TaskAttempt {
   error: string | null;
 }
 
-export type RunTrigger = 'manual' | 'schedule';
+export type RunTrigger = 'manual' | 'schedule' | 'webhook';
 
 export interface TaskRun {
   taskId: string;
@@ -71,7 +91,10 @@ export interface TaskRun {
   finishedAt: number | null;
   /** Why the task failed, was skipped, or was cancelled. Also set while retrying. */
   error: string | null;
+  /** One-line summary of what happened. */
   output: string | null;
+  /** What the task returned (an HTTP response body), usable as {{tasks.<id>.output}}. */
+  result: string | null;
   /** Every attempt ever made, oldest first, including ones before a "retry failed". */
   attemptLog: TaskAttempt[];
 }
@@ -92,6 +115,8 @@ export interface RunSummary {
 }
 
 export interface RunDetail extends RunSummary {
+  /** JSON payload of the webhook call that started the run; undefined otherwise. */
+  triggerBody?: unknown;
   tasks: TaskRun[];
 }
 

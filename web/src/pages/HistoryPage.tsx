@@ -4,7 +4,7 @@ import type { PipelineListItem, RunPage, RunStatus, ServerEvent } from '../../..
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge, statusLabel } from '../components.tsx';
-import { elapsed, formatTime } from '../format.ts';
+import { elapsed, formatTime, triggerLabel } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
 import { toSummary } from './PipelinesPage.tsx';
 
@@ -154,7 +154,7 @@ export function HistoryPage() {
                     <td>
                       <StatusBadge status={run.status} />
                     </td>
-                    <td className="muted nowrap">{run.trigger === 'schedule' ? 'Schedule' : 'Manual'}</td>
+                    <td className="muted nowrap">{triggerLabel(run.trigger)}</td>
                     <td>
                       <RunProgress run={run} />
                     </td>
