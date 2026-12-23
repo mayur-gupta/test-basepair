@@ -11,13 +11,19 @@ import { toSummary } from './PipelinesPage.tsx';
 const PAGE_SIZE = 20;
 const STATUSES: RunStatus[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
 
+/** The zero-based page for a "page" URL value. Anything but a whole number of 1 or more is the first page. */
+function parsePage(text: string | null): number {
+  if (text === null || !/^\d{1,9}$/.test(text)) return 0;
+  return Math.max(0, Number(text) - 1);
+}
+
 export function HistoryPage() {
   // Filters live in the URL so a filtered view can be bookmarked and the
   // back button works.
   const [params, setParams] = useSearchParams();
   const status = STATUSES.find((s) => s === params.get('status'));
   const pipelineId = params.get('pipeline') ?? '';
-  const page = Math.max(0, Number(params.get('page') ?? 1) - 1) || 0;
+  const page = parsePage(params.get('page'));
 
   const [pipelines, setPipelines] = useState<PipelineListItem[]>([]);
   useEffect(() => {
@@ -81,6 +87,18 @@ export function HistoryPage() {
   const pages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
   const filtered = !!status || !!pipelineId || page > 0;
 
+  // A page past the end (an old link, a hand-edited address, or runs that
+  // were deleted since) has nothing to show and no way back, so go to the
+  // last page there is. Replacing keeps the dead address out of the history.
+  const pastEnd = !!data && page >= pages;
+  useEffect(() => {
+    if (!pastEnd) return;
+    const next = new URLSearchParams(params);
+    if (pages > 1) next.set('page', String(pages));
+    else next.delete('page');
+    setParams(next, { replace: true });
+  }, [pastEnd, pages]);
+
   return (
     <>
       <div className="page-head">
@@ -112,7 +130,7 @@ export function HistoryPage() {
       </div>
       <ErrorNotice error={error} onDismiss={() => setError(null)} />
 
-      {!data ? (
+      {!data || pastEnd ? (
         <Loading error={loadError} backLink={false} />
       ) : data.runs.length === 0 ? (
         <Empty title={filtered ? 'No runs match these filters' : 'Nothing has run yet'}>

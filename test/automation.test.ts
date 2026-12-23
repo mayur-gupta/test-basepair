@@ -9,7 +9,7 @@ import { Scheduler } from '../server/scheduler.ts';
 import { Secrets } from '../server/secrets.ts';
 import { Store } from '../server/store.ts';
 import { nextCronTime, parseCron } from '../shared/cron.ts';
-import { validateExpressions } from '../shared/expressions.ts';
+import { ExpressionError, renderText, validateExpressions, type Scope } from '../shared/expressions.ts';
 import type { HttpConfig, RunDetail, TaskDefinition } from '../shared/types.ts';
 
 const http = (id: string, dependsOn: string[], config: Partial<HttpConfig>, retries = 0): TaskDefinition => ({
@@ -30,6 +30,12 @@ test('cron: rejects malformed expressions with a reason', () => {
   for (const bad of ['', '* * * *', '* * * * * *', '61 * * * *', '*/0 * * * *', '5-1 * * * *', '* 24 * * *', '* * * 13 *', '* * * * 8', 'a * * * *']) {
     assert.throws(() => parseCron(bad), Error, bad);
   }
+  // Numbers are plain digits, and a step has to fit inside the field.
+  for (const bad of ['*/1e1 * * * *', '*/0x5 * * * *', '*/ * * * *', '*/-5 * * * *', '*/1.5 * * * *', '*/61 * * * *', '*/60 * * * *', '0 */24 * * *', '0 0 */31 * *', '0 0 * */12 *', '0 0 * * */7']) {
+    assert.throws(() => parseCron(bad), /step after "\/"/, bad);
+  }
+  assert.throws(() => parseCron('*/61 * * * *'), /59 at most for the minute/);
+  assert.deepEqual([...parseCron('*/59 0-23/23 1/30 */11 */6').minute], [0, 59], 'the largest step still gives two values');
   assert.deepEqual([...parseCron('*/20 * * * *').minute], [0, 20, 40]);
   assert.deepEqual([...parseCron('0 0 * * 7').dayOfWeek], [0], '7 means Sunday');
   assert.deepEqual([...parseCron('0 0 * JAN,MAR MON-WED').dayOfWeek], [1, 2, 3]);
@@ -56,6 +62,40 @@ test('cron: day-of-month and day-of-week combine as "either", and impossible dat
 test('cron: a time skipped by the clocks going forward runs the next day', () => {
   // In Berlin, 02:30 on 29 March 2026 does not exist.
   assert.equal(iso(nextCronTime('30 2 * * *', 'Europe/Berlin', utc('2026-03-28T12:00'))), '2026-03-30T00:30');
+});
+
+test('cron: the day after the clocks go forward is not skipped', () => {
+  // New York went forward on Sunday 14 March 2027, a 23-hour day. Midnight on
+  // Monday the 15th is an ordinary time (04:00 UTC) and has to run.
+  assert.equal(iso(nextCronTime('0 0 * * 1', 'America/New_York', utc('2027-03-08T06:00'))), '2027-03-15T04:00');
+  assert.equal(iso(nextCronTime('0 0 * * 1-5', 'America/New_York', utc('2027-03-12T12:00'))), '2027-03-15T04:00');
+  assert.equal(iso(nextCronTime('30 0 15 3 *', 'America/New_York', utc('2027-03-01T12:00'))), '2027-03-15T04:30');
+  // Berlin went forward on Sunday 28 March 2027; Monday 00:00 there is 22:00 UTC on Sunday.
+  assert.equal(iso(nextCronTime('0 0 * * 1', 'Europe/Berlin', utc('2027-03-22T00:00'))), '2027-03-28T22:00');
+  // Every midnight across the change, none missing and none doubled.
+  const midnights: Array<string | null> = [];
+  for (let t: number | null = utc('2027-03-12T12:00'); midnights.length < 4 && t !== null; ) {
+    t = nextCronTime('0 0 * * *', 'America/New_York', t);
+    midnights.push(iso(t));
+  }
+  assert.deepEqual(midnights, ['2027-03-13T05:00', '2027-03-14T05:00', '2027-03-15T04:00', '2027-03-16T04:00']);
+});
+
+test('cron: when the clocks go back, the next day starts on time and a repeated time runs twice', () => {
+  // New York went back on Sunday 7 November 2027, a 25-hour day.
+  assert.equal(iso(nextCronTime('0 0 * * 1', 'America/New_York', utc('2027-11-05T12:00'))), '2027-11-08T05:00');
+  assert.equal(iso(nextCronTime('0 0 8 11 *', 'America/New_York', utc('2027-11-07T03:00'))), '2027-11-08T05:00');
+  // 01:30 happens twice that night: once at 05:30 UTC and again at 06:30 UTC.
+  const first = nextCronTime('30 1 * * *', 'America/New_York', utc('2027-11-07T00:00'))!;
+  assert.equal(iso(first), '2027-11-07T05:30');
+  assert.equal(iso(nextCronTime('30 1 * * *', 'America/New_York', first)), '2027-11-07T06:30');
+});
+
+test('cron: a day that starts at 01:00 skips its midnight run only', () => {
+  // Cairo goes forward at midnight: Friday 30 April 2027 starts at 01:00 (22:00 UTC the day before).
+  assert.equal(iso(nextCronTime('0 0 * * *', 'Africa/Cairo', utc('2027-04-29T12:00'))), '2027-04-30T21:00', 'the next real midnight is 1 May');
+  assert.equal(iso(nextCronTime('30 1 * * *', 'Africa/Cairo', utc('2027-04-29T12:00'))), '2027-04-29T22:30', '01:30 on the 30th still runs');
+  assert.equal(iso(nextCronTime('0 1 30 4 *', 'Africa/Cairo', utc('2027-04-01T00:00'))), '2027-04-29T22:00', 'the first minute of the short day');
 });
 
 test('scheduler: a cron schedule fires at its time and moves to the next one', async () => {
@@ -99,6 +139,48 @@ test('expressions: a task may only use the output of tasks that run before it', 
   assert.match(problems.find((p) => p.startsWith('Task "self"'))!, /own output/);
   assert.equal(problems.filter((p) => p.startsWith('Task "typo"')).length, 1, 'reports the first bad expression in a field');
   assert.equal(problems.filter((p) => p.startsWith('Task "fine"')).length, 0);
+});
+
+test('expressions: only HTTP request tasks have output to use', () => {
+  const work = { id: 'work', type: 'simulate', dependsOn: [], config: { durationMs: 1, failureRate: 0 } };
+  const problems = validateExpressions([work, http('fetch', [], {}), http('send', ['work', 'fetch'], { body: '{{tasks.work.output}} {{tasks.fetch.output}}' })]);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^Task "send": \{\{tasks\.work\.output\}\}.*only HTTP request tasks produce output/);
+});
+
+test('expressions: only the data itself can be reached, never what JavaScript adds to it', () => {
+  const scope: Scope = {
+    taskIds: ['list'],
+    taskOutput: () => '[{"id":1,"toString":"mine","__proto__":{"x":2}},"text"]',
+    triggerBody: { order: { id: 'o-1' }, items: ['a', 'b'] },
+    secret: () => null,
+    run: { id: 'r', number: 1 },
+  };
+  const render = (text: string) => renderText(text, scope, new Set());
+  for (const [text, key] of [
+    ['{{tasks.list.output.1.toString}}', 'toString'],
+    ['{{tasks.list.output.0.constructor}}', 'constructor'],
+    ['{{tasks.list.output.constructor | json}}', 'constructor'],
+    ['{{tasks.list.output.length}}', 'length'],
+    ['{{tasks.list.output.2}}', '2'],
+    ['{{tasks.list.output.01}}', '01'],
+    ['{{tasks.list.output.-1}}', '-1'],
+    ['{{tasks.list.output.1.length}}', 'length'],
+    ['{{tasks.list.output.0.id.toFixed}}', 'toFixed'],
+    ['{{tasks.list.output.0.missing}}', 'missing'],
+    ['{{trigger.body.constructor.name}}', 'constructor'],
+    ['{{trigger.body.order.hasOwnProperty | json}}', 'hasOwnProperty'],
+    ['{{trigger.body.order.__proto__}}', '__proto__'],
+    ['{{trigger.body.items.length}}', 'length'],
+  ]) {
+    assert.throws(() => render(text), (err: Error) => err instanceof ExpressionError && err.message.includes(`there is nothing at "${key}"`), text);
+  }
+  // Fields that merely share a name with something built in are still data.
+  assert.equal(render('{{tasks.list.output.0.toString}} {{tasks.list.output.0.id}} {{tasks.list.output.1}}'), 'mine 1 text');
+  assert.equal(render('{{tasks.list.output.0.__proto__ | json}}'), '{"x":2}');
+  assert.equal(render('{{trigger.body.items.1}} {{trigger.body.order | json}}'), 'b {"id":"o-1"}');
+  // A value JSON cannot write is refused, not silently dropped.
+  assert.throws(() => renderText('{{trigger.body | json}}', { ...scope, triggerBody: () => {} }, new Set()), /cannot be written as JSON/);
 });
 
 test('expressions: outputs, webhook payload, run details and secrets are filled in when the task runs', async () => {

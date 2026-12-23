@@ -49,12 +49,15 @@ const RUN_STATUSES: RunStatus[] = ['queued', 'running', 'succeeded', 'failed', '
 
 /** Largest webhook payload kept with a run. */
 const WEBHOOK_BODY_LIMIT = 64 * 1024;
+const WEBHOOK_TOO_LARGE = `The payload is too large (${WEBHOOK_BODY_LIMIT / 1024} KB at most).`;
+/** Largest JSON body read at all, for any endpoint. */
+const JSON_BODY_LIMIT = '1mb';
 const SERVER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler: Scheduler, secrets: Secrets) {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
   const fail = (res: Response, status: number, error: string, details?: string[]) => {
     const body: ApiError = { error, details };
@@ -124,9 +127,8 @@ export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler
     const pipeline = store.getPipelineByWebhookToken(req.params.token);
     if (!pipeline) return fail(res, 404, 'Unknown webhook URL.');
     const body = req.body === undefined ? null : req.body;
-    if (JSON.stringify(body).length > WEBHOOK_BODY_LIMIT) {
-      return fail(res, 413, `The payload is too large (${WEBHOOK_BODY_LIMIT / 1024} KB at most).`);
-    }
+    // Bytes, not characters: "€" is one character but three bytes.
+    if (Buffer.byteLength(JSON.stringify(body)) > WEBHOOK_BODY_LIMIT) return fail(res, 413, WEBHOOK_TOO_LARGE);
     const run = engine.enqueue(pipeline.id, 'webhook', body)!;
     res.status(202).json({ runId: run.id, number: run.number, pipelineId: pipeline.id });
   });
@@ -213,8 +215,23 @@ export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler
 
   app.use('/api', api);
 
-  app.use('/api', (err: any, _req: Request, res: Response, _next: NextFunction) => {
+  app.use('/api', (err: any, req: Request, res: Response, next: NextFunction) => {
+    // Too late to change the status; all that is left is to close the connection.
+    if (res.headersSent) return next(err);
     if (err?.type === 'entity.parse.failed') return fail(res, 400, 'The request body is not valid JSON.');
+    if (err?.type === 'entity.too.large') {
+      // The body was refused before any route saw it, so answer a webhook
+      // caller with the limit that applies to webhooks.
+      return fail(res, 413, req.path.startsWith('/hooks/') ? WEBHOOK_TOO_LARGE : 'The request body is too large (1 MB at most).');
+    }
+    // Express and its body parser mark what the client got wrong with a 4xx
+    // status (a path that is not valid percent-encoding, an unsupported
+    // encoding, a dropped upload). Those are not server faults: answer with
+    // the status and a plain reason, and keep the stack out of the log.
+    const status = err?.status ?? err?.statusCode;
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+      return fail(res, status, err instanceof URIError ? 'The address of this request is not valid.' : 'The request could not be read.');
+    }
     console.error(err);
     fail(res, 500, 'Internal server error.');
   });

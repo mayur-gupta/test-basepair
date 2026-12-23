@@ -76,13 +76,17 @@ export function parseExpressions(text: string, taskIds: string[]): ParsedExpress
 
 interface GraphNode {
   id: string;
+  /** The task type, when known. Only "http" tasks produce output. */
+  type?: string;
   dependsOn: string[];
   config: unknown;
 }
 
 /**
  * Problems with the expressions in a pipeline definition. A task may only use
- * the output of tasks that are guaranteed to have finished before it starts.
+ * the output of tasks that are guaranteed to have finished before it starts,
+ * and only of tasks that produce output at all: catching that here beats a
+ * pipeline that saves fine and then fails on every run.
  */
 export function validateExpressions(tasks: GraphNode[]): string[] {
   const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -106,11 +110,15 @@ export function validateExpressions(tasks: GraphNode[]): string[] {
         continue;
       }
       for (const { raw, reference } of parsed) {
-        if (reference.kind === 'task' && !before.has(reference.taskId)) {
+        if (reference.kind !== 'task') continue;
+        const source = byId.get(reference.taskId);
+        if (reference.taskId === task.id) {
+          problems.push(`Task "${task.id}": ${raw} refers to the task's own output.`);
+        } else if (source?.type !== undefined && source.type !== 'http') {
+          problems.push(`Task "${task.id}": ${raw} uses the output of "${reference.taskId}", but only HTTP request tasks produce output and "${reference.taskId}" is not one.`);
+        } else if (!before.has(reference.taskId)) {
           problems.push(
-            reference.taskId === task.id
-              ? `Task "${task.id}": ${raw} refers to the task's own output.`
-              : `Task "${task.id}": ${raw} uses the output of "${reference.taskId}", which does not run before it. Add "${reference.taskId}" to the tasks it runs after.`,
+            `Task "${task.id}": ${raw} uses the output of "${reference.taskId}", which does not run before it. Add "${reference.taskId}" to the tasks it runs after.`,
           );
         }
       }
@@ -131,15 +139,42 @@ export interface Scope {
   run: { id: string; number: number };
 }
 
+const ARRAY_INDEX = /^(0|[1-9]\d*)$/;
+
+/**
+ * Follows a path into JSON data. Only the data itself is reachable: fields a
+ * plain object has of its own, and positions in a list. Looking keys up
+ * directly would also find what JavaScript adds to every value ("toString",
+ * "constructor", "length"), which is never what was in the response.
+ */
 function dig(root: unknown, path: string[], raw: string): unknown {
   let value = root;
   for (const key of path) {
-    if (value === null || typeof value !== 'object') {
-      throw new ExpressionError(`${raw}: there is nothing at "${key}".`);
-    }
+    const found = Array.isArray(value)
+      ? ARRAY_INDEX.test(key) && Number(key) < value.length
+      : isPlainObject(value) && Object.hasOwn(value, key);
+    if (!found) throw new ExpressionError(`${raw}: there is nothing at "${key}".`);
     value = (value as Record<string, unknown>)[key];
   }
   return value;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/** The value as JSON text. Fails rather than insert nothing for a value JSON has no way to write. */
+function toJson(value: unknown, raw: string): string {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    // Falls through to the error below.
+  }
+  if (json === undefined) throw new ExpressionError(`${raw}: this value cannot be written as JSON.`);
+  return json;
 }
 
 function evaluate(expression: ParsedExpression, scope: Scope, secretsUsed: Set<string>): unknown {
@@ -188,9 +223,10 @@ export function renderText(text: string, scope: Scope, secretsUsed: Set<string>)
     const expression = expressions[i++];
     const value = evaluate(expression, scope, secretsUsed);
     if (value === undefined) throw new ExpressionError(`${expression.raw} has no value.`);
-    if (expression.asJson) return JSON.stringify(value);
+    if (expression.asJson) return toJson(value, expression.raw);
     if (value === null) throw new ExpressionError(`${expression.raw} is empty (null). Add "| json" to send it as null.`);
-    return typeof value === 'object' ? JSON.stringify(value) : String(value);
+    if (typeof value === 'function' || typeof value === 'symbol') throw new ExpressionError(`${expression.raw} has no value.`);
+    return typeof value === 'object' ? toJson(value, expression.raw) : String(value);
   });
 }
 

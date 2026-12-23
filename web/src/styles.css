@@ -22,15 +22,17 @@
   --rail-hover: #1f2840;
   --rail-active: #2a3454;
 
-  --ok: #1a7f45;
+  /* Each state colour is also text: on its own tint (badges), on --surface,
+     --bg and --surface-2. All of those pairs are at least 4.5:1. */
+  --ok: #18753f;
   --ok-bg: #e2f4e9;
   --bad: #c22f1c;
   --bad-bg: #fdebe7;
-  --run: #0a7ba3;
+  --run: #097196;
   --run-bg: #e0f2f8;
   --warn: #8f5b00;
   --warn-bg: #fbf1dc;
-  --idle: #6a7389;
+  --idle: #5f687f;
   --idle-bg: #eceef3;
 
   --radius: 14px;
@@ -466,9 +468,9 @@ p {
   font-size: 0.68rem;
   line-height: 1;
 }
+/* Set apart by weight alone: fading it took the text below 4.5:1. */
 .badge-note {
   font-weight: 500;
-  opacity: 0.85;
 }
 .badge-link {
   text-decoration: none;
@@ -985,9 +987,12 @@ th.actions {
   font-size: 0.8rem;
   font-weight: 600;
 }
+/* One height for text inputs, selects and number inputs, whatever font or
+   line height each would pick, so fields in a row line up. */
 .input {
   width: 100%;
   min-width: 0;
+  height: 40px;
   padding: 8px 11px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-s);
@@ -1015,7 +1020,8 @@ th.actions {
   max-width: 100%;
 }
 textarea.input {
-  min-height: 38px;
+  height: auto;
+  min-height: 40px;
   resize: vertical;
 }
 
@@ -1068,10 +1074,17 @@ textarea.input {
 .deps .field-label {
   margin-right: 4px;
 }
+/* A task id can be 64 characters with nowhere to break, so a chip may wrap
+   inside its row rather than push the page wider than the screen. The radius
+   is half the height of one line: a pill normally, a rounded box when wrapped. */
 .chip {
+  min-width: 0;
+  max-width: 100%;
   padding: 3px 11px;
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: 13px;
+  overflow-wrap: anywhere;
+  text-align: left;
   background: var(--surface);
   color: var(--text);
   font-family: var(--mono);

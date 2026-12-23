@@ -152,6 +152,13 @@ test('unknown fields and misplaced expressions are rejected, not ignored', async
   assert.equal(notUpstream.status, 400);
   assert.match(notUpstream.body.details[0], /does not run before it/);
 
+  const noOutput = await call('POST', '/pipelines', {
+    name: 'x',
+    tasks: [sim('a'), httpTask('b', ['a'], { url: 'https://x.test/{{tasks.a.output}}' })],
+  });
+  assert.equal(noOutput.status, 400);
+  assert.match(noOutput.body.details[0], /only HTTP request tasks produce output/);
+
   const ok = await call('POST', '/pipelines', {
     name: 'x',
     tasks: [
@@ -167,6 +174,28 @@ test('unknown fields and misplaced expressions are rejected, not ignored', async
   });
   assert.equal(ok.status, 201);
   assert.deepEqual(ok.body.tasks[0].config, { url: 'https://x.test', method: 'GET', headers: {}, body: null, expectedStatus: [] });
+});
+
+test('requests the server cannot read are answered as the client\'s mistake, without internals', async () => {
+  const logged: unknown[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => void logged.push(args);
+  try {
+    const badPath = await call('GET', '/pipelines/%E0%A4%A');
+    assert.equal(badPath.status, 400);
+    assert.deepEqual(badPath.body, { error: 'The address of this request is not valid.' });
+
+    const tooBig = await call('POST', '/pipelines', { name: 'x'.repeat(2_000_000), tasks: [sim('a')] });
+    assert.equal(tooBig.status, 413);
+    assert.match(tooBig.body.error, /too large \(1 MB at most\)/);
+
+    const encoded = await fetch(`${base}/pipelines`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'made-up' }, body: '{}' });
+    assert.equal(encoded.status, 415);
+    assert.deepEqual(await encoded.json(), { error: 'The request could not be read.' });
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(logged, [], 'client mistakes are not logged as server errors');
 });
 
 test('webhook: enable, trigger with a payload, regenerate, disable', async () => {
@@ -190,7 +219,17 @@ test('webhook: enable, trigger with a payload, regenerate, disable', async () =>
   const empty = await fetch(`${base}/hooks/${token}`, { method: 'POST' });
   assert.equal(empty.status, 202);
   await engine.whenIdle();
-  assert.equal((await call('POST', `/hooks/${token}`, { big: 'x'.repeat(70_000) })).status, 413);
+  const tooBig = await call('POST', `/hooks/${token}`, { big: 'x'.repeat(70_000) });
+  assert.equal(tooBig.status, 413);
+  assert.match(tooBig.body.error, /64 KB at most/);
+  // The limit is in bytes: 40,000 "€" are about 120 KB, while 20,000 fit.
+  assert.equal((await call('POST', `/hooks/${token}`, { text: '€'.repeat(40_000) })).status, 413);
+  assert.equal((await call('POST', `/hooks/${token}`, { text: '€'.repeat(20_000) })).status, 202);
+  await engine.whenIdle();
+  // Far past the limit the body is not even read, and the answer is the same.
+  const huge = await call('POST', `/hooks/${token}`, { big: 'x'.repeat(2_000_000) });
+  assert.equal(huge.status, 413);
+  assert.equal(huge.body.error, tooBig.body.error);
   assert.equal((await call('POST', '/hooks/not-a-real-token')).status, 404);
 
   const regenerated = await call('PUT', `/pipelines/${pipeline.id}/webhook`, { enabled: true, regenerate: true });

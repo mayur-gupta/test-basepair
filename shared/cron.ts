@@ -38,18 +38,31 @@ function parseNumber(text: string, field: Field): number {
   return value;
 }
 
+/** The last distinct value of a field: 7 is only another name for Sunday. */
+const lastValue = (field: Field) => (field.name === 'day of week' ? 6 : field.max);
+
 function parseField(text: string, field: Field): Set<number> {
   const values = new Set<number>();
   for (const part of text.split(',')) {
     const [range, stepText, extra] = part.split('/');
     if (!range || extra !== undefined) throw new Error(`"${part}" is not a valid ${field.name}.`);
+    // Digits only: Number() would also take "1e1", "0x10" or " 5".
+    if (stepText !== undefined && !/^\d+$/.test(stepText)) {
+      throw new Error(`"${part}": the step after "/" must be a whole number of 1 or more.`);
+    }
     const step = stepText === undefined ? 1 : Number(stepText);
-    if (!Number.isInteger(step) || step < 1) throw new Error(`"${part}": the step after "/" must be a whole number of 1 or more.`);
+    if (step < 1) throw new Error(`"${part}": the step after "/" must be a whole number of 1 or more.`);
+    // A step that reaches past the end of the field would only ever match its
+    // starting value, which is never what "every N" was meant to say.
+    const largestStep = lastValue(field) - field.min;
+    if (step > largestStep) {
+      throw new Error(`"${part}": the step after "/" can be ${largestStep} at most for the ${field.name}.`);
+    }
 
     let from: number;
     let to: number;
     if (range === '*') {
-      [from, to] = [field.min, field.name === 'day of week' ? 6 : field.max];
+      [from, to] = [field.min, lastValue(field)];
     } else if (range.includes('-')) {
       const [a, b, more] = range.split('-');
       if (more !== undefined) throw new Error(`"${part}" is not a valid ${field.name}.`);
@@ -114,6 +127,29 @@ function wallClock(timestamp: number, timeZone: string) {
 }
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/**
+ * The first minute of the local day after the one `t` falls on (`now` is the
+ * wall clock at `t`). Days are not always 24 hours long: the day clocks go
+ * forward has 23, the day they go back has 25, and in some zones the change
+ * happens at midnight, so the day starts at 01:00.
+ */
+function startOfNextDay(t: number, now: ReturnType<typeof wallClock>, timeZone: string): number {
+  const sameDay = (timestamp: number) => {
+    const then = wallClock(timestamp, timeZone);
+    return then.day === now.day && then.month === now.month;
+  };
+  // Right on a 24-hour day.
+  let next = t + ((23 - now.hour) * 60 + (60 - now.minute)) * MINUTE;
+  // A longer day: still the same date, so keep going.
+  while (sameDay(next)) next += HOUR;
+  // A shorter day: this is already some way into the next date, so walk back
+  // to its first minute. Without this, a midnight schedule would be missed on
+  // the day after the clocks go forward.
+  while (next - MINUTE > t && !sameDay(next - MINUTE)) next -= MINUTE;
+  return next;
+}
 /** Far enough to find "29 February" from any starting point. */
 const HORIZON = 9 * 366 * 24 * 60 * MINUTE;
 
@@ -135,9 +171,7 @@ export function nextCronTime(expression: string, timeZone: string, after: number
   while (t <= limit) {
     const now = wallClock(t, timeZone);
     if (!spec.month.has(now.month) || !dayMatches(now.day, now.weekday)) {
-      // Skip to the next local midnight. Around a clock change this can land
-      // an hour off, which the next pass corrects.
-      t += ((23 - now.hour) * 60 + (60 - now.minute)) * MINUTE;
+      t = startOfNextDay(t, now, timeZone);
     } else if (!spec.hour.has(now.hour)) {
       t += (60 - now.minute) * MINUTE;
     } else if (!spec.minute.has(now.minute)) {
