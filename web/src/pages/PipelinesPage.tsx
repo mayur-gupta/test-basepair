@@ -49,7 +49,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 function overview(pipelines: PipelineListItem[]): string {
   const running = pipelines.filter((p) => p.latestRun && ACTIVE_RUN_STATUSES.includes(p.latestRun.status)).length;
   const failed = pipelines.filter((p) => p.latestRun?.status === 'failed').length;
-  const parts = [running > 0 ? `${running} running now` : null, failed > 0 ? `${failed} failed on ${failed === 1 ? 'its' : 'their'} last run` : null].filter(Boolean);
+  const parts = [running > 0 ? `${running} in progress` : null, failed > 0 ? `${failed} failed on ${failed === 1 ? 'its' : 'their'} last run` : null].filter(Boolean);
   return `${plural(pipelines.length, 'pipeline')}. ${parts.length > 0 ? `${parts.join(', ')}.` : 'Nothing running, nothing failing.'}`;
 }
 
@@ -149,7 +149,14 @@ export function PipelinesPage() {
                           <StatusBadge status={run.status} note={`#${run.number}`} />
                         </Link>
                         <span className="muted small nowrap">
-                          {formatRelative(run.startedAt ?? run.createdAt, now)}, took <span className="num">{elapsed(run.startedAt, run.finishedAt, now)}</span>
+                          {run.startedAt === null ? (
+                            `Queued ${formatRelative(run.createdAt, now)}`
+                          ) : (
+                            <>
+                              {formatRelative(run.startedAt, now)}, {run.finishedAt === null ? 'running for' : 'took'}{' '}
+                              <span className="num">{elapsed(run.startedAt, run.finishedAt, now)}</span>
+                            </>
+                          )}
                         </span>
                       </div>
                       <RunProgress run={run} />
