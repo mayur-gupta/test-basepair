@@ -5,6 +5,7 @@ import type { TaskType } from '../../../shared/types.ts';
 import { api, RequestError } from '../api.ts';
 import { ErrorNotice } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
+import { useActionError } from '../live.ts';
 
 /**
  * A task as edited in the form. Dependencies point at `key` (stable) rather
@@ -100,7 +101,7 @@ export function NewPipelinePage() {
   const [name, setName] = useState('');
   const [tasks, setTasks] = useState<Draft[]>(() => [draft()]);
   const [showProblems, setShowProblems] = useState(false);
-  const [error, setError] = useState<RequestError | null>(null);
+  const [error, setError] = useActionError();
   const [saving, setSaving] = useState(false);
   const problemsRef = useRef<HTMLDivElement>(null);
 

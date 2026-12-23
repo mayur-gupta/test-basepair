@@ -6,7 +6,7 @@ import { api, type RequestError } from '../api.ts';
 import { ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
 import { elapsed, formatTime } from '../format.ts';
-import { useLiveResource, useNow } from '../live.ts';
+import { useActionError, useLiveResource, useNow } from '../live.ts';
 import { describeTask } from './PipelinePage.tsx';
 
 /** Plain-language explanation of where a task stands. */
@@ -38,7 +38,7 @@ export function RunPage() {
     () => api.getRun(id),
     (current, event: ServerEvent) => (event.type === 'run' && event.run.id === current.id ? event.run : current),
   );
-  const [error, setError] = useState<RequestError | null>(null);
+  const [error, setError] = useActionError();
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const active = !!run && ACTIVE_RUN_STATUSES.includes(run.status);

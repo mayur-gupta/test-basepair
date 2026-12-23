@@ -256,7 +256,10 @@ h2 {
 
 /* ---- tables ---- */
 
+/* position: relative keeps absolutely positioned children (the visually
+   hidden labels) inside the scroll area instead of widening the page. */
 .table-wrap {
+  position: relative;
   overflow-x: auto;
 }
 .card.table-wrap {
@@ -296,7 +299,12 @@ h2 {
   margin-top: 12px;
   border-top: 1px solid var(--border);
 }
+/* Long names may break anywhere, but the column never gets too narrow to read. */
+.name-cell {
+  min-width: 220px;
+}
 .row-title {
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--text);
   text-decoration: none;
@@ -465,6 +473,7 @@ h2 {
 /* ---- graph ---- */
 
 .dag-scroll {
+  position: relative;
   overflow-x: auto;
   padding: 4px 0;
 }

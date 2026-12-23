@@ -6,7 +6,7 @@ import { api, type RequestError } from '../api.ts';
 import { ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
 import { elapsed, formatDuration, formatTime } from '../format.ts';
-import { useLiveResource, useNow } from '../live.ts';
+import { useActionError, useLiveResource, useNow } from '../live.ts';
 import { toSummary } from './PipelinesPage.tsx';
 
 type State = PipelineDetail & { deleted?: boolean };
@@ -36,7 +36,7 @@ export function PipelinePage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const { data: pipeline, error: loadError } = useLiveResource<State>(`pipeline:${id}`, () => api.getPipeline(id), reduce);
-  const [error, setError] = useState<RequestError | null>(null);
+  const [error, setError] = useActionError();
   const [busy, setBusy] = useState(false);
   const active = !!pipeline?.runs.some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
   const now = useNow(active);

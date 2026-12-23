@@ -5,7 +5,7 @@ import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
 import { elapsed, formatRelative } from '../format.ts';
-import { useLiveResource, useNow } from '../live.ts';
+import { useActionError, useLiveResource, useNow } from '../live.ts';
 
 export function toSummary(run: RunDetail): RunSummary {
   const { tasks: _tasks, ...summary } = run;
@@ -31,7 +31,7 @@ function reduce(list: PipelineListItem[], event: ServerEvent): PipelineListItem[
 
 export function PipelinesPage() {
   const { data: pipelines, error: loadError } = useLiveResource('pipelines', api.listPipelines, reduce);
-  const [error, setError] = useState<RequestError | null>(null);
+  const [error, setError] = useActionError();
   const [busy, setBusy] = useState<string | null>(null);
   const anyActive = !!pipelines?.some((p) => p.latestRun && ACTIVE_RUN_STATUSES.includes(p.latestRun.status));
   const now = useNow(true, anyActive ? 250 : 10_000);
@@ -64,7 +64,7 @@ export function PipelinesPage() {
       </div>
       <ErrorNotice error={error} onDismiss={() => setError(null)} />
       {!pipelines ? (
-        <Loading error={loadError} />
+        <Loading error={loadError} backLink={false} />
       ) : pipelines.length === 0 ? (
         <Empty title="No pipelines yet">
           <p className="muted">A pipeline is a set of tasks and the order they depend on each other.</p>
@@ -93,7 +93,7 @@ export function PipelinesPage() {
                 const active = !!run && ACTIVE_RUN_STATUSES.includes(run.status);
                 return (
                   <tr key={p.id}>
-                    <td>
+                    <td className="name-cell">
                       <Link to={`/pipelines/${p.id}`} className="row-title">
                         {p.name}
                       </Link>

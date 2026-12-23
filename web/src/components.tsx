@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Link } from 'react-router';
 import type { RunStatus, RunSummary, TaskStatus } from '../../shared/types.ts';
 import type { RequestError } from './api.ts';
 
@@ -76,8 +77,15 @@ export function ErrorNotice({ error, onDismiss }: { error: RequestError | null; 
   );
 }
 
-export function Loading({ error }: { error: RequestError | null }) {
-  if (error) return <ErrorNotice error={error} />;
+export function Loading({ error, backLink = true }: { error: RequestError | null; backLink?: boolean }) {
+  if (error) {
+    return (
+      <>
+        <ErrorNotice error={error} />
+        {backLink ? <Link to="/">Back to pipelines</Link> : null}
+      </>
+    );
+  }
   return <p className="muted">Loading…</p>;
 }
 

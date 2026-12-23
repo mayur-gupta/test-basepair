@@ -105,6 +105,19 @@ export function useLiveResource<T>(
   return { data: state.data, error: state.error };
 }
 
+/**
+ * Holds the error of the last user action. A "could not reach the server"
+ * error is dropped once the connection is back, since it no longer applies.
+ */
+export function useActionError(): [RequestError | null, (error: RequestError | null) => void] {
+  const { connected } = useConnection();
+  const [error, setError] = useState<RequestError | null>(null);
+  useEffect(() => {
+    if (connected) setError((current) => (current?.status === 0 ? null : current));
+  }, [connected]);
+  return [error, setError];
+}
+
 /** Re-renders on an interval while `active`, for ticking durations. */
 export function useNow(active: boolean, intervalMs = 250): number {
   const [now, setNow] = useState(Date.now);
