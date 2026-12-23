@@ -1,0 +1,35 @@
+{
+  "name": "pipeline-runner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Workflow automation: define pipelines as task graphs, queue them, watch them run.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "prestart": "node scripts/ensure-deps.mjs",
+    "start": "vite build && tsx server/index.ts",
+    "dev": "tsx watch --ignore ./web --ignore ./data server/index.ts --dev",
+    "build": "vite build",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router": "^7.18.8",
+    "tsx": "^4.23.16",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}
