@@ -64,8 +64,13 @@ const SETTLE_MS = 500;
  * would otherwise land on it and undo what the first press did. So it ignores
  * presses for a moment after it appears, and key repeats always.
  * Give it a `key` of its own so it is a new element whenever it appears.
+ *
+ * With `settleAfterPress` it also ignores presses for the same moment after
+ * each press it lets through, for a button that stays where it is and whose
+ * action must not happen twice on a double-click (Run). The time is kept in
+ * a ref, so it holds for a second press that arrives before any re-render.
  */
-export function SettledButton({ onClick, onKeyDown, ...rest }: ComponentProps<'button'>) {
+export function SettledButton({ onClick, onKeyDown, settleAfterPress = false, ...rest }: ComponentProps<'button'> & { settleAfterPress?: boolean }) {
   const appearedAt = useRef(0);
   useLayoutEffect(() => {
     appearedAt.current = performance.now();
@@ -74,7 +79,9 @@ export function SettledButton({ onClick, onKeyDown, ...rest }: ComponentProps<'b
     <button
       {...rest}
       onClick={(event) => {
-        if (performance.now() - appearedAt.current < SETTLE_MS) return;
+        const now = performance.now();
+        if (now - appearedAt.current < SETTLE_MS) return;
+        if (settleAfterPress) appearedAt.current = now;
         onClick?.(event);
       }}
       onKeyDown={(event) => {

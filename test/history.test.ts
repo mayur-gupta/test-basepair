@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { RunDetail, RunPage, RunStatus, ServerEvent } from '../shared/types.ts';
-import { reduceRunPage, type RunView } from '../web/src/runList.ts';
+import { reduceRunPage, type LiveRunPage, type RunView } from '../web/src/runList.ts';
 
 // The history page's live-update rules. A run's number doubles as its age
 // here: a higher number was created later.
@@ -74,9 +74,35 @@ test('history: a run that moves out of the filtered status leaves, shown or not'
   assert.deepEqual([ids(elsewhere), elsewhere.total], [[9, 7], 3]);
   // A run that was never part of this list changes nothing.
   assert.equal(reduceRunPage(elsewhere, changed(1, 'queued', 'cancelled'), running), elsewhere);
-  // "Retry" takes a run out of the failed list.
+  // "Retry" takes a run out of the failed list. It was the last row, so the
+  // page asks to be fetched again before anything calls the list empty.
   const failed = reduceRunPage(page(1, run(4, 'failed')), changed(4, 'failed', 'queued'), view({ status: 'failed' }));
-  assert.deepEqual(failed, page(0));
+  assert.deepEqual(failed, { ...page(0), outdated: true });
+});
+
+test('history: a page whose rows run out asks to be fetched again', () => {
+  const queued = view({ status: 'queued' });
+  // The reported case: more queued runs than fit on the page, and every one
+  // shown is cancelled. The rest are on the server, not here.
+  let data: LiveRunPage = page(5, run(9, 'queued'), run(8, 'queued'), run(7, 'queued'));
+  data = reduceRunPage(data, changed(9, 'queued', 'cancelled'), queued);
+  data = reduceRunPage(data, changed(8, 'queued', 'cancelled'), queued);
+  assert.equal(data.outdated, undefined, 'rows remain, so nothing is fetched');
+  data = reduceRunPage(data, changed(7, 'queued', 'cancelled'), queued);
+  assert.deepEqual(data, { runs: [], total: 2, outdated: true });
+
+  // The mark stays through later events, and an event that changes nothing
+  // still hands back the same object (the page fetches once per object).
+  assert.equal(reduceRunPage(data, changed(1, 'running', 'succeeded'), queued), data);
+  const later = reduceRunPage(data, changed(2, 'queued', 'running'), queued);
+  assert.deepEqual(later, { runs: [], total: 1, outdated: true });
+
+  // What the fetch brings back is not marked: an empty answer is the end of
+  // it, and events that leave rows on the page do not mark it either.
+  const fetchedEmpty = page(0);
+  assert.equal(reduceRunPage(fetchedEmpty, changed(3, 'running', 'succeeded'), queued), fetchedEmpty);
+  const refilled = reduceRunPage(page(2, run(6, 'queued'), run(5, 'queued')), changed(6, 'queued', 'running'), queued);
+  assert.deepEqual([ids(refilled), refilled.total, refilled.outdated], [[5], 1, undefined]);
 });
 
 test('history: rows that may belong to another page only change the total', () => {
@@ -106,8 +132,18 @@ test('history: the pipeline filter and deleted pipelines', () => {
   assert.deepEqual([ids(added), added.total], [[2, 1], 2]);
 
   const mixed = page(7, run(3, 'succeeded', 'p2'), run(2, 'succeeded'), run(1, 'succeeded', 'p2'));
+  // Its rows go at once, but how many runs it had in all is not known here,
+  // so the total is only a guess until the page is fetched again.
   const afterDelete = reduceRunPage(mixed, { type: 'pipeline.deleted', pipelineId: 'p2' }, view());
-  assert.deepEqual([ids(afterDelete), afterDelete.total], [[2], 5]);
-  assert.deepEqual(reduceRunPage(page(30, run(2, 'succeeded')), { type: 'pipeline.deleted', pipelineId: 'p1' }, mine), page(0));
+  assert.deepEqual([ids(afterDelete), afterDelete.total, afterDelete.outdated], [[2], 5, true]);
+  // The reported case: every row shown belonged to the deleted pipeline.
+  const allGone = reduceRunPage(page(72, run(3, 'succeeded', 'p2'), run(2, 'succeeded', 'p2')), { type: 'pipeline.deleted', pipelineId: 'p2' }, view());
+  assert.deepEqual(allGone, { runs: [], total: 70, outdated: true });
+  // None of its rows are shown, yet its runs were in the total.
+  const unseen = reduceRunPage(page(9, run(2, 'succeeded')), { type: 'pipeline.deleted', pipelineId: 'p2' }, view());
+  assert.deepEqual([ids(unseen), unseen.outdated], [[2], true]);
+  assert.deepEqual(reduceRunPage(page(30, run(2, 'succeeded')), { type: 'pipeline.deleted', pipelineId: 'p1' }, mine), { ...page(0), outdated: true });
+  // A list filtered to another pipeline never counted those runs.
+  assert.equal(reduceRunPage(start, { type: 'pipeline.deleted', pipelineId: 'p2' }, mine), start);
   assert.equal(reduceRunPage(mixed, { type: 'pipeline.created', pipeline: {} as never }, view()), mixed);
 });

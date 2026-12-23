@@ -180,9 +180,17 @@ export function PipelinesPage() {
                       Cancel run
                     </SettledButton>
                   ) : null}
-                  <button className="btn" onClick={() => act(p.id, () => api.startRun(p.id))} aria-disabled={busy === p.id || undefined} aria-label={`Run ${p.name}`}>
+                  {/* The request is over in a few milliseconds, well inside a
+                      double-click, so `busy` alone would let both halves start a run. */}
+                  <SettledButton
+                    settleAfterPress
+                    className="btn"
+                    onClick={() => act(p.id, () => api.startRun(p.id))}
+                    aria-disabled={busy === p.id || undefined}
+                    aria-label={`Run ${p.name}`}
+                  >
                     ▶ Run
-                  </button>
+                  </SettledButton>
                   <button
                     className="btn btn-quiet btn-danger"
                     onClick={() => remove(p)}

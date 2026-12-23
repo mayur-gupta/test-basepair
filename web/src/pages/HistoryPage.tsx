@@ -1,12 +1,12 @@
 import { useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import type { RunPage, RunStatus, RunSummary, ServerEvent } from '../../../shared/types.ts';
+import type { RunStatus, RunSummary, ServerEvent } from '../../../shared/types.ts';
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge, statusLabel } from '../components.tsx';
 import { elapsed, formatTime, triggerLabel } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
-import { reduceRunPage } from '../runList.ts';
+import { reduceRunPage, type LiveRunPage } from '../runList.ts';
 import { reducePipelineList } from './PipelinesPage.tsx';
 
 const PAGE_SIZE = 20;
@@ -30,18 +30,25 @@ export function HistoryPage() {
   const { data: pipelineList } = useLiveResource('pipelines', api.listPipelines, reducePipelineList);
   const pipelines = pipelineList ?? [];
 
-  const reduce = (data: RunPage, event: ServerEvent): RunPage =>
+  const reduce = (data: LiveRunPage, event: ServerEvent): LiveRunPage =>
     reduceRunPage(data, event, { status, pipelineId, page, pageSize: PAGE_SIZE });
 
   // The rows of the previous page or filter stay up (dimmed) while the next
   // ones load. Taking the table away for that moment would also take away the
   // pager button that was just pressed, and keyboard focus with it.
-  const { data, error: loadError, stale } = useLiveResource<RunPage>(
+  const { data, error: loadError, stale, refetch } = useLiveResource<LiveRunPage>(
     `history:${status ?? ''}:${pipelineId}:${page}`,
     () => api.listRuns({ status, pipelineId: pipelineId || undefined, limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
     reduce,
     { keepPrevious: true },
   );
+  // Events can leave the page unable to tell what the server holds (see
+  // reduceRunPage). It is then fetched again, once for each such page: the
+  // answer is a new page that is not marked, so an empty answer stays empty.
+  const outdated = !stale && !!data?.outdated;
+  useEffect(() => {
+    if (outdated) refetch();
+  }, [data, outdated]);
   const [error, setError] = useActionError();
   const anyActive = !!data?.runs.some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
   const now = useNow(anyActive);
@@ -124,7 +131,9 @@ export function HistoryPage() {
 
       {!data || pastEnd ? (
         <Loading error={loadError} backLink={false} />
-      ) : data.runs.length === 0 ? (
+      ) : data.runs.length === 0 && !outdated ? (
+        // Only an answer from the server may say there are no runs. A page whose
+        // rows ran out keeps its (empty) table and pager, marked busy, until then.
         <Empty title={filtered ? 'No runs match these filters' : 'Nothing has run yet'}>
           {filtered ? (
             <button className="btn" onClick={() => setParams({})}>
@@ -138,7 +147,7 @@ export function HistoryPage() {
         </Empty>
       ) : (
         <>
-          <div className="card table-wrap" aria-busy={stale || undefined}>
+          <div className="card table-wrap" aria-busy={stale || outdated || undefined}>
             <table className="table">
               <thead>
                 <tr>

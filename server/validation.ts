@@ -24,7 +24,8 @@ const common = {
 
 /** An http(s) address, which may contain {{expressions}}. */
 const urlTemplate = z
-  .string()
+  // A task with no "url" at all gets the same message as an empty one.
+  .string({ error: (issue) => (issue.input === undefined ? 'A URL is required.' : undefined) })
   .trim()
   .min(1, 'A URL is required.')
   .max(2000, 'The URL is too long.')

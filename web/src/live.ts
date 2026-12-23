@@ -1,7 +1,7 @@
 // Live data: one EventSource for the whole app, plus a hook that keeps a
 // fetched resource current by folding server events into it.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ServerEvent } from '../../shared/types.ts';
 import { RequestError } from './api.ts';
 
@@ -66,6 +66,11 @@ export interface LiveResource<T> {
   error: RequestError | null;
   /** True while `data` is still what the previous key loaded (only with `keepPrevious`). */
   stale: boolean;
+  /**
+   * Fetches the resource again, as a reconnect does: what is on screen stays
+   * until the answer arrives. Does nothing while a fetch is already under way.
+   */
+  refetch: () => void;
 }
 
 /**
@@ -93,9 +98,17 @@ export function useLiveResource<T>(
   });
   const latest = useRef({ fetcher, reduce });
   latest.current = { fetcher, reduce };
+  // Counts the fetches a page asked for itself; a new number runs the effect
+  // below again, exactly as a new connection generation does.
+  const [refetches, setRefetches] = useState(0);
+  const fetching = useRef(false);
+  const refetch = useCallback(() => {
+    if (!fetching.current) setRefetches((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    fetching.current = true;
     let loaded = false;
     const buffered: ServerEvent[] = [];
 
@@ -108,12 +121,14 @@ export function useLiveResource<T>(
     latest.current.fetcher().then(
       (fetched) => {
         if (cancelled) return;
+        fetching.current = false;
         loaded = true;
         const data = buffered.reduce((acc, event) => latest.current.reduce(acc, event), fetched);
         setState({ key, data, error: null });
       },
       (err) => {
         if (cancelled) return;
+        fetching.current = false;
         const error = err instanceof RequestError ? err : new RequestError(String(err), 0);
         // If a background refresh cannot reach the server, keep showing what
         // we have. Any real answer (such as "not found") replaces it.
@@ -125,11 +140,11 @@ export function useLiveResource<T>(
       cancelled = true;
       eventListeners.delete(onEvent);
     };
-  }, [key, generation]);
+  }, [key, generation, refetches]);
 
   // Never show the previous page's data under a new key, unless asked to.
-  if (state.key !== key) return { data: keepPrevious ? state.data : null, error: null, stale: keepPrevious && state.data !== null };
-  return { data: state.data, error: state.error, stale: false };
+  if (state.key !== key) return { data: keepPrevious ? state.data : null, error: null, stale: keepPrevious && state.data !== null, refetch };
+  return { data: state.data, error: state.error, stale: false, refetch };
 }
 
 /**

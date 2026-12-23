@@ -19,6 +19,15 @@ export interface RunView {
 }
 
 /**
+ * A page of runs as the history page holds it. `outdated` is set once events
+ * have left it unable to say what the server holds, and stays set until the
+ * page is fetched again (a fetched page never carries it).
+ */
+export interface LiveRunPage extends RunPage {
+  outdated?: true;
+}
+
+/**
  * Where a run that just started matching goes in a newest-first page, or -1
  * if that cannot be told from this page alone. Past the last row is only
  * certain when the page shows every match; otherwise rows we have not loaded
@@ -41,8 +50,23 @@ function insertAt(data: RunPage, run: RunSummary): number {
  * the other way round); a run that matched all along is already counted. On
  * the first page a newly matching run also gets its row. Later pages keep
  * their rows, so the list does not move under the reader.
+ *
+ * Two things cannot be worked out from a page alone, and mark the result
+ * `outdated` so that the page is fetched again:
+ * - how many runs a deleted pipeline took with it, beyond the rows shown;
+ * - which rows come next once the last row shown has left. Rows are not
+ *   backfilled one by one, but an empty page would read as "no runs" while
+ *   the server may still have some.
  */
-export function reduceRunPage(data: RunPage, event: ServerEvent, view: RunView): RunPage {
+export function reduceRunPage(data: LiveRunPage, event: ServerEvent, view: RunView): LiveRunPage {
+  const next = foldEvent(data, event, view);
+  const lostCount = event.type === 'pipeline.deleted' && (!view.pipelineId || view.pipelineId === event.pipelineId);
+  const ranOut = data.runs.length > 0 && next.runs.length === 0;
+  if (!data.outdated && !lostCount && !ranOut) return next;
+  return next.outdated ? next : { ...next, outdated: true };
+}
+
+function foldEvent(data: LiveRunPage, event: ServerEvent, view: RunView): LiveRunPage {
   if (event.type === 'pipeline.deleted') {
     // Every run of a deleted pipeline goes with it.
     if (view.pipelineId === event.pipelineId) return data.total === 0 ? data : { runs: [], total: 0 };
