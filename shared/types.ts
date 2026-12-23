@@ -48,6 +48,8 @@ export interface Schedule {
 export interface SecretInfo {
   name: string;
   updatedAt: number;
+  /** False when the stored value cannot be decrypted with the current key, so tasks using it will fail. */
+  readable: boolean;
 }
 
 export interface Pipeline {
@@ -139,7 +141,13 @@ export interface RunPage {
 
 /** Messages pushed to the browser over the SSE stream. */
 export type ServerEvent =
-  | { type: 'run'; run: RunDetail }
+  /**
+   * `previousStatus` is the status the run had before this change: null for a
+   * run that was just created, the same as `run.status` when something else
+   * about the run changed. A filtered list needs it to tell a run that just
+   * started matching from one that matched all along.
+   */
+  | { type: 'run'; run: RunDetail; previousStatus: RunStatus | null }
   | { type: 'pipeline.created'; pipeline: Pipeline }
   | { type: 'pipeline.updated'; pipeline: Pipeline }
   | { type: 'pipeline.deleted'; pipelineId: string };

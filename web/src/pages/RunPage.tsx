@@ -63,6 +63,9 @@ export function RunPage() {
   if (!run) return <Loading error={loadError} />;
 
   const act = async (action: () => Promise<void>) => {
+    // Buttons stay focusable while their request is in flight (a disabled
+    // button would drop keyboard focus), so a repeat press is ignored here.
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -75,7 +78,7 @@ export function RunPage() {
   };
   // The response is deliberately ignored: the event stream delivers the
   // result, and a response that arrives after a newer event would be stale.
-  const cancel = () => act(async () => void (await api.cancelRun(run.id)));
+  const cancel = () => (run.cancelRequested ? undefined : act(async () => void (await api.cancelRun(run.id))));
   const retryFailed = () => act(async () => void (await api.retryRun(run.id)));
   const runAgain = () =>
     act(async () => {
@@ -104,7 +107,7 @@ export function RunPage() {
         </h1>
         <div className="head-actions">
           {active ? (
-            <button className="btn btn-danger" onClick={cancel} disabled={busy || run.cancelRequested}>
+            <button className="btn btn-danger" onClick={cancel} aria-disabled={busy || run.cancelRequested || undefined}>
               Cancel run
             </button>
           ) : (
@@ -113,13 +116,13 @@ export function RunPage() {
                 <button
                   className="btn"
                   onClick={retryFailed}
-                  disabled={busy}
+                  aria-disabled={busy || undefined}
                   title="Continue this run with the task settings it started with: tasks that succeeded are kept, the rest run again. To pick up edits to the pipeline, use Run again."
                 >
                   ↻ Retry unfinished tasks
                 </button>
               ) : null}
-              <button className="btn btn-primary" onClick={runAgain} disabled={busy} title="Start a new run from the beginning">
+              <button className="btn btn-primary" onClick={runAgain} aria-disabled={busy || undefined} title="Start a new run from the beginning">
                 ▶ Run again
               </button>
             </>

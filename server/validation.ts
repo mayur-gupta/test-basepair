@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import { isValidTimeZone, nextCronTime, parseCron } from '../shared/cron.ts';
 import { validateGraph } from '../shared/dag.ts';
-import { validateExpressions } from '../shared/expressions.ts';
+import { isHttpUrlTemplate, validateExpressions } from '../shared/expressions.ts';
 import type { TaskDefinition } from '../shared/types.ts';
 import type { ScheduleRule } from './store.ts';
 
@@ -22,16 +22,8 @@ const common = {
   timeoutMs: z.number().int().min(100).max(600_000).default(30_000),
 };
 
-/** An http(s) address, which may contain {{expressions}} (checked with them filled in as "x"). */
-const urlTemplate = z
-  .string()
-  .trim()
-  .min(1, 'A URL is required.')
-  .max(2000, 'The URL is too long.')
-  .refine((url) => {
-    const filled = url.replace(/\{\{[^{}]*\}\}/g, 'x');
-    return /^https?:\/\//i.test(filled) && URL.canParse(filled);
-  }, 'Must be an http(s) URL.');
+/** An http(s) address, which may contain {{expressions}}. */
+const urlTemplate = z.string().trim().min(1, 'A URL is required.').max(2000, 'The URL is too long.').refine(isHttpUrlTemplate, 'Must be an http(s) URL.');
 
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
 

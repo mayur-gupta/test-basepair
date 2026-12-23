@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import type { PipelineListItem, RunPage, RunStatus, ServerEvent } from '../../../shared/types.ts';
+import type { PipelineListItem, RunPage, RunStatus, RunSummary, ServerEvent } from '../../../shared/types.ts';
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge, statusLabel } from '../components.tsx';
 import { elapsed, formatTime, triggerLabel } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
-import { toSummary } from './PipelinesPage.tsx';
+import { reduceRunPage } from '../runList.ts';
 
 const PAGE_SIZE = 20;
 const STATUSES: RunStatus[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
@@ -30,30 +30,8 @@ export function HistoryPage() {
     api.listPipelines().then(setPipelines, () => {});
   }, []);
 
-  const matches = (run: { status: RunStatus; pipelineId: string }) =>
-    (!status || run.status === status) && (!pipelineId || run.pipelineId === pipelineId);
-
-  const reduce = (data: RunPage, event: ServerEvent): RunPage => {
-    if (event.type === 'pipeline.deleted') {
-      const runs = data.runs.filter((r) => r.pipelineId !== event.pipelineId);
-      return runs.length === data.runs.length ? data : { runs, total: data.total - (data.runs.length - runs.length) };
-    }
-    if (event.type !== 'run') return data;
-    const summary = toSummary(event.run);
-    const shown = data.runs.some((r) => r.id === summary.id);
-    if (shown) {
-      // A run that no longer fits the filter (e.g. "running" → succeeded) leaves the list.
-      return matches(summary)
-        ? { ...data, runs: data.runs.map((r) => (r.id === summary.id ? summary : r)) }
-        : { runs: data.runs.filter((r) => r.id !== summary.id), total: data.total - 1 };
-    }
-    // A new run: it belongs at the top of the first page. Updates to runs on
-    // other pages are ignored (new runs always arrive in the "queued" state).
-    if (!matches(summary) || summary.status !== 'queued') return data;
-    return page === 0
-      ? { runs: [summary, ...data.runs].slice(0, PAGE_SIZE), total: data.total + 1 }
-      : { ...data, total: data.total + 1 };
-  };
+  const reduce = (data: RunPage, event: ServerEvent): RunPage =>
+    reduceRunPage(data, event, { status, pipelineId, page, pageSize: PAGE_SIZE });
 
   const { data, error: loadError } = useLiveResource<RunPage>(
     `history:${status ?? ''}:${pipelineId}:${page}`,
@@ -75,10 +53,12 @@ export function HistoryPage() {
     setParams(next);
   };
 
-  const cancel = async (runId: string) => {
+  const cancel = async (run: RunSummary) => {
+    // The button stays focusable once pressed, so a second press lands here.
+    if (run.cancelRequested) return;
     setError(null);
     try {
-      await api.cancelRun(runId);
+      await api.cancelRun(run.id);
     } catch (err) {
       setError(err as RequestError);
     }
@@ -182,8 +162,8 @@ export function HistoryPage() {
                       {ACTIVE_RUN_STATUSES.includes(run.status) ? (
                         <button
                           className="btn btn-danger"
-                          onClick={() => cancel(run.id)}
-                          disabled={run.cancelRequested}
+                          onClick={() => cancel(run)}
+                          aria-disabled={run.cancelRequested || undefined}
                           aria-label={`Cancel ${run.pipelineName} run #${run.number}`}
                         >
                           Cancel run

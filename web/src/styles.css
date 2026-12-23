@@ -364,13 +364,16 @@ p {
   text-decoration: none;
   cursor: pointer;
 }
-.btn:hover:not(:disabled) {
+.btn:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--text);
 }
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled, [aria-disabled='true']) {
   transform: translateY(1px);
 }
-.btn:disabled {
+/* aria-disabled marks a control whose request is in flight: it looks disabled
+   but keeps keyboard focus, and its handler ignores the press. */
+.btn:disabled,
+.btn[aria-disabled='true'] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -379,14 +382,14 @@ p {
   background: var(--accent);
   color: var(--accent-text);
 }
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--accent);
   filter: brightness(1.12);
 }
 .btn-danger {
   color: var(--bad);
 }
-.btn-danger:hover:not(:disabled) {
+.btn-danger:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--bad);
 }
 .btn-quiet {
@@ -395,12 +398,12 @@ p {
   background: transparent;
   color: var(--muted);
 }
-.btn-quiet:hover:not(:disabled) {
+.btn-quiet:hover:not(:disabled, [aria-disabled='true']) {
   border-color: transparent;
   background: var(--surface-2);
   color: var(--text);
 }
-.btn-quiet.btn-danger:hover:not(:disabled) {
+.btn-quiet.btn-danger:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--bad-bg);
   color: var(--bad);
 }
@@ -1002,6 +1005,10 @@ th.actions {
 }
 .input:hover {
   border-color: var(--muted);
+}
+.input[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: progress;
 }
 .input:focus-visible {
   outline: 2px solid var(--focus);

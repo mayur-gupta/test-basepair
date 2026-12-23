@@ -64,7 +64,7 @@ export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler
     res.status(status).json(body);
   };
 
-  engine.onRunChanged((run) => hub.send({ type: 'run', run }));
+  engine.onRunChanged((run, previousStatus) => hub.send({ type: 'run', run, previousStatus }));
 
   const api = express.Router();
 

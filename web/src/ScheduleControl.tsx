@@ -63,6 +63,9 @@ export function ScheduleControl({
   }, [cron, zone]);
 
   const save = async (body: Parameters<typeof api.setSchedule>[1]) => {
+    // The controls stay focusable while saving (a disabled control would drop
+    // keyboard focus), so a repeat change is ignored here.
+    if (saving) return;
     setSaving(true);
     onError(null);
     try {
@@ -76,7 +79,8 @@ export function ScheduleControl({
   };
 
   const showCron = choosingCron || !!schedule?.cron;
-  const mode = showCron ? 'cron' : (schedule?.everySeconds ?? '');
+  const savedMode = schedule?.cron ? 'cron' : String(schedule?.everySeconds ?? '');
+  const mode = choosingCron ? 'cron' : savedMode;
   const intervals = schedule?.everySeconds ? [...new Set([...INTERVALS, schedule.everySeconds])].sort((a, b) => a - b) : INTERVALS;
   const unchanged = cron.trim().split(/\s+/).join(' ') === schedule?.cron && zone === schedule?.timeZone;
 
@@ -86,11 +90,16 @@ export function ScheduleControl({
         id="schedule"
         className="input input-inline"
         value={mode}
-        disabled={disabled || saving}
+        disabled={disabled}
+        aria-disabled={saving || undefined}
         onChange={(e) => {
           const value = e.target.value;
-          if (value === 'cron') setChoosingCron(true);
-          else void save({ everySeconds: value ? Number(value) : null });
+          if (saving) return;
+          // Leave cron mode here, not only when a save comes back: picking
+          // what is already saved changes nothing on the server, so nothing
+          // would come back to close the cron form.
+          setChoosingCron(value === 'cron');
+          if (value !== 'cron' && value !== savedMode) void save({ everySeconds: value ? Number(value) : null });
         }}
       >
         <option value="">Off (run manually)</option>
@@ -127,8 +136,10 @@ export function ScheduleControl({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={disabled || saving || 'error' in preview || unchanged}
-            onClick={() => save({ cron: cron.trim(), timeZone: zone })}
+            disabled={disabled || 'error' in preview}
+            // Not `disabled` for these two: the button would lose focus the moment a save started or finished.
+            aria-disabled={saving || unchanged || undefined}
+            onClick={() => (unchanged ? undefined : save({ cron: cron.trim(), timeZone: zone }))}
           >
             {unchanged ? 'Saved' : 'Save schedule'}
           </button>

@@ -187,6 +187,36 @@ test('publishes a change notification for every transition', async () => {
   assert.equal(seen.at(-1), 'succeeded');
 });
 
+test('each notification says which status the run had before', async () => {
+  const { store, engine, run } = setup({ a: () => Promise.reject(new Error('boom')) });
+  const seen: string[] = [];
+  engine.onRunChanged((r, previous) => seen.push(`${previous}>${r.status}`));
+  const failed = await run([task('a'), task('b', ['a'])]);
+  assert.equal(failed.status, 'failed');
+  engine.retryFailed(failed.id);
+  await engine.whenIdle();
+  engine.cancel(engine.enqueue(store.getRun(failed.id)!.pipelineId)!.id);
+  await engine.whenIdle();
+
+  // Only real changes of status, in order. Everything else repeats the status.
+  const changes = seen.filter((entry) => {
+    const [from, to] = entry.split('>');
+    return from !== to;
+  });
+  assert.deepEqual(changes, [
+    'null>queued',
+    'queued>running',
+    'running>failed',
+    'failed>queued',
+    'queued>running',
+    'running>failed',
+    'null>queued',
+    'queued>running',
+    'running>cancelled',
+  ]);
+  assert.ok(seen.includes('running>running'), 'a change that leaves the status alone repeats it');
+});
+
 test('later runs wait in the queue while earlier ones use the slots', async () => {
   const { store, engine } = setup({ a: () => sleep(30) }, { maxConcurrentTasks: 1 });
   const pipeline = store.createPipeline('test', [task('a')], Date.now());

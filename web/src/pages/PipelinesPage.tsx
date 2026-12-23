@@ -1,19 +1,15 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import type { PipelineListItem, RunDetail, RunSummary, ServerEvent } from '../../../shared/types.ts';
+import type { PipelineListItem, ServerEvent } from '../../../shared/types.ts';
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge, statusLabel } from '../components.tsx';
 import { describeSchedule, elapsed, formatRelative } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
+import { toSummary } from '../runList.ts';
 
 /** How many recent runs the strip on each row shows. */
 const STRIP = 14;
-
-export function toSummary(run: RunDetail): RunSummary {
-  const { tasks: _tasks, triggerBody: _triggerBody, ...summary } = run;
-  return summary;
-}
 
 function reduce(list: PipelineListItem[], event: ServerEvent): PipelineListItem[] {
   switch (event.type) {
@@ -83,6 +79,9 @@ export function PipelinesPage() {
 
   // Results are not applied here: the row updates through the event stream.
   const act = async (pipelineId: string, action: () => Promise<unknown>) => {
+    // Buttons stay focusable while their request is in flight (a disabled
+    // button would drop keyboard focus), so a repeat press is ignored here.
+    if (busy === pipelineId) return;
     setBusy(pipelineId);
     setError(null);
     try {
@@ -94,6 +93,7 @@ export function PipelinesPage() {
     }
   };
   const remove = (p: PipelineListItem) => {
+    if (busy === p.id) return;
     const history = p.runCount > 0 ? ` and its ${plural(p.runCount, 'run')}` : '';
     if (!window.confirm(`Delete "${p.name}"${history}? This cannot be undone.`)) return;
     void act(p.id, () => api.deletePipeline(p.id));
@@ -170,20 +170,20 @@ export function PipelinesPage() {
                   {active ? (
                     <button
                       className="btn btn-danger"
-                      onClick={() => act(p.id, () => api.cancelRun(run!.id))}
-                      disabled={busy === p.id || run!.cancelRequested}
+                      onClick={() => (run!.cancelRequested ? undefined : act(p.id, () => api.cancelRun(run!.id)))}
+                      aria-disabled={busy === p.id || run!.cancelRequested || undefined}
                       aria-label={`Cancel run #${run!.number} of ${p.name}`}
                     >
                       Cancel run
                     </button>
                   ) : null}
-                  <button className="btn" onClick={() => act(p.id, () => api.startRun(p.id))} disabled={busy === p.id} aria-label={`Run ${p.name}`}>
+                  <button className="btn" onClick={() => act(p.id, () => api.startRun(p.id))} aria-disabled={busy === p.id || undefined} aria-label={`Run ${p.name}`}>
                     ▶ Run
                   </button>
                   <button
                     className="btn btn-quiet btn-danger"
                     onClick={() => remove(p)}
-                    disabled={busy === p.id}
+                    aria-disabled={busy === p.id || undefined}
                     aria-label={`Delete ${p.name}`}
                     title="Delete pipeline"
                   >

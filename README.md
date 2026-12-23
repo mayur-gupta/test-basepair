@@ -77,7 +77,7 @@ A task can only use the output of tasks that run before it (directly or through 
 
 Secret values are encrypted (AES-256-GCM) before they are stored and decrypted only at the moment a task uses them. No API returns a value, a run stores the task as written (`{{secrets.API_KEY}}`, never the value), and the value is blanked out of the task's response, summary and error before those are saved.
 
-The encryption key is created on first start in `data/secrets.key`. That protects a copy of the database on its own, not a copy of the whole data folder. To keep the key elsewhere, set `SECRETS_KEY` to 32 random bytes in base64 (`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`). If the key is lost or changed, saved secrets cannot be read and have to be entered again.
+The encryption key is created on first start in `data/secrets.key`. That protects a copy of the database on its own, not a copy of the whole data folder. To keep the key elsewhere, set `SECRETS_KEY` to 32 random bytes in base64 (`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`). If the key is lost or changed, saved secrets cannot be read and have to be entered again; the Secrets page marks the ones affected.
 
 ## How it works
 
@@ -103,7 +103,7 @@ One Node process serves the API, the event stream and the UI.
 
 **Queueing.** Active runs are processed oldest first, so earlier runs get free slots before later ones. A run stays `queued` until its first task starts.
 
-**Live updates.** The browser holds one server-sent-events connection. Every state change publishes a full snapshot of the affected run; pages fold those into what they fetched. On reconnect, pages refetch, which covers anything missed while disconnected. The header shows whether the connection is live.
+**Live updates.** The browser holds one server-sent-events connection. Every state change publishes a full snapshot of the affected run, with the status it had before the change, so a filtered list can tell a run that just started matching from one that matched all along; pages fold those into what they fetched. On reconnect, pages refetch, which covers anything missed while disconnected. The header shows whether the connection is live.
 
 ### Failure handling
 
@@ -139,7 +139,7 @@ Each run stores its own copy of the task graph, so a run stays readable and resu
 | `PUT /api/pipelines/:id/schedule` | `{ "everySeconds": 300 }` (10 to 604800), or `{ "cron": "0 2 * * *", "timeZone": "Europe/Berlin" }`, or `{ "everySeconds": null }` to turn off |
 | `PUT /api/pipelines/:id/webhook` | `{ "enabled": true }` to turn the webhook on (add `"regenerate": true` for a new address), `{ "enabled": false }` to turn it off |
 | `POST /api/hooks/:token` | The webhook: starts a run. An optional JSON body (64 KB at most) becomes `{{trigger.body}}` |
-| `GET /api/secrets` | Secret names and when they last changed |
+| `GET /api/secrets` | Secret names, when they last changed, and whether each can still be read with the current key (`readable`) |
 | `PUT /api/secrets/:name` | `{ "value": "..." }` to add or replace a secret |
 | `DELETE /api/secrets/:name` | Delete a secret |
 | `DELETE /api/pipelines/:id` | Delete a pipeline and its history (refused while a run is active) |
@@ -204,6 +204,6 @@ Creating a pipeline:
 
 **No accounts.** "My pipelines" is everything in this instance.
 
-**Tests cover the server, not the UI.** The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, and the API over real HTTP (every endpoint except the event stream). Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
+**Tests cover the server, not the UI** (apart from the rules that keep the run history list current, which are plain functions). The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, and the API over real HTTP (every endpoint except the event stream). Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). The UI was checked by hand in a browser, including cancel, a server kill mid-run, and reconnection; there are no automated browser tests.
 
 **The graph view is a simple layered layout.** It orders nodes to reduce crossings and routes long edges around boxes, but it will not untangle a large dense graph, and there is no zoom or pan.

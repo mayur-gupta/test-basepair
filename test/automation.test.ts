@@ -35,6 +35,11 @@ test('cron: rejects malformed expressions with a reason', () => {
     assert.throws(() => parseCron(bad), /step after "\/"/, bad);
   }
   assert.throws(() => parseCron('*/61 * * * *'), /59 at most for the minute/);
+  // Half a range is named as such, not reported as an empty number.
+  for (const bad of ['5- * * * *', '-5 * * * *', '0 0 * * MON-']) {
+    assert.throws(() => parseCron(bad), /is not a complete range/, bad);
+  }
+  assert.throws(() => parseCron('5- * * * *'), /^Error: "5-" is not a complete range/);
   assert.deepEqual([...parseCron('*/59 0-23/23 1/30 */11 */6').minute], [0, 59], 'the largest step still gives two values');
   assert.deepEqual([...parseCron('*/20 * * * *').minute], [0, 20, 40]);
   assert.deepEqual([...parseCron('0 0 * * 7').dayOfWeek], [0], '7 means Sunday');

@@ -10,6 +10,9 @@ export function WebhookCard({ pipeline, disabled, onError }: { pipeline: Pipelin
   const url = pipeline.webhookToken ? `${window.location.origin}/api/hooks/${pipeline.webhookToken}` : null;
 
   const change = async (enabled: boolean, regenerate = false) => {
+    // The buttons stay focusable while saving (a disabled button would drop
+    // keyboard focus), so a repeat press is ignored here.
+    if (busy) return;
     setBusy(true);
     onError(null);
     try {
@@ -39,19 +42,22 @@ export function WebhookCard({ pipeline, disabled, onError }: { pipeline: Pipelin
           <div className="head-actions">
             <button
               className="btn"
-              disabled={disabled || busy}
+              disabled={disabled}
+              aria-disabled={busy || undefined}
               onClick={() => {
+                // Still focusable while a change is being saved, so check here.
+                if (busy) return;
                 if (window.confirm('Replace the webhook address? Anything still calling the current one will stop working.')) void change(true, true);
               }}
             >
               New address
             </button>
-            <button className="btn btn-danger" disabled={disabled || busy} onClick={() => change(false)}>
+            <button className="btn btn-danger" disabled={disabled} aria-disabled={busy || undefined} onClick={() => change(false)}>
               Turn off
             </button>
           </div>
         ) : (
-          <button className="btn" disabled={disabled || busy} onClick={() => change(true)}>
+          <button className="btn" disabled={disabled} aria-disabled={busy || undefined} onClick={() => change(true)}>
             Turn on
           </button>
         )}

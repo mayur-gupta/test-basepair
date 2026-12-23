@@ -511,7 +511,7 @@ export class Store {
 
   // ---- secrets (values arrive already encrypted) -------------------------
 
-  listSecrets(): SecretInfo[] {
+  listSecrets(): Array<Omit<SecretInfo, 'readable'>> {
     return this.all('SELECT name, updated_at FROM secrets ORDER BY name').map((row) => ({
       name: row.name,
       updatedAt: Number(row.updated_at),

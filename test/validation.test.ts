@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { validatePipelineInput } from '../server/validation.ts';
 import { computeLevels, validateGraph } from '../shared/dag.ts';
+import { isHttpUrlTemplate } from '../shared/expressions.ts';
 
 const node = (id: string, ...dependsOn: string[]) => ({ id, dependsOn });
 
@@ -59,4 +60,26 @@ test('API input: applies defaults and reports shape and graph errors', () => {
 
   const badUrl = validatePipelineInput({ name: 'x', tasks: [{ id: 'a', type: 'http', config: { url: 'ftp://x' } }] });
   assert.ok(!badUrl.ok);
+});
+
+test('a URL may contain expressions, with spaces and filters, anywhere after the scheme', () => {
+  for (const url of [
+    'https://example.com/a',
+    'HTTP://example.com',
+    'http://127.0.0.1:3000/api/runs/{{ run.id }}',
+    'https://example.com/items/{{tasks.a.output.id | json}}?n={{run.number}}',
+    'https://{{secrets.HOST}}/{{tasks.a.output.id}}',
+    '  https://example.com/padded  ',
+  ]) {
+    assert.equal(isHttpUrlTemplate(url), true, url);
+  }
+  for (const url of ['', 'example.com', 'ftp://example.com', '{{secrets.URL}}', 'http://', 'https://exa mple.com/', 'javascript:alert(1)']) {
+    assert.equal(isHttpUrlTemplate(url), false, url);
+  }
+});
+
+test('the API accepts and refuses the same URLs as the shared check', () => {
+  const withUrl = (url: string) => validatePipelineInput({ name: 'p', tasks: [{ id: 'a', type: 'http', config: { url } }] });
+  assert.equal(withUrl('http://127.0.0.1:3000/api/runs/{{ run.id }}').ok, true);
+  assert.equal(withUrl('{{secrets.URL}}').ok, false);
 });

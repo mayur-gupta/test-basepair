@@ -247,7 +247,7 @@ test('secrets: can be written, listed by name and deleted, but never read back',
   assert.equal((await call('PUT', '/secrets/API_KEY', { value: 'sk-test-123' })).status, 204);
   assert.equal((await call('PUT', '/secrets/API_KEY', { value: 'sk-test-456' })).status, 204, 'replacing is allowed');
   const list = await call('GET', '/secrets');
-  assert.deepEqual(Object.keys(list.body[0]).sort(), ['name', 'updatedAt']);
+  assert.deepEqual(Object.keys(list.body[0]).sort(), ['name', 'readable', 'updatedAt']);
   assert.ok(!JSON.stringify(list.body).includes('sk-test'));
   assert.equal((await call('GET', '/secrets/API_KEY')).status, 404, 'there is no endpoint that returns a value');
 
@@ -262,6 +262,21 @@ test('secrets: can be written, listed by name and deleted, but never read back',
   }
   assert.equal((await call('DELETE', '/secrets/API_KEY')).status, 204);
   assert.equal((await call('DELETE', '/secrets/API_KEY')).status, 404);
+});
+
+test('secrets: the list says which ones the current key can no longer read', async () => {
+  await call('PUT', '/secrets/CURRENT', { value: 'fresh' });
+  // Saved under another key, as after SECRETS_KEY changed or the key file was lost.
+  new Secrets(store, randomBytes(32)).set('STALE', 'old-value');
+  const { body } = await call('GET', '/secrets');
+  const readable = Object.fromEntries(body.map((s: any) => [s.name, s.readable]));
+  assert.deepEqual(readable, { CURRENT: true, STALE: false });
+  assert.ok(!JSON.stringify(body).includes('old-value'));
+
+  // Saving it again under the current key fixes it.
+  await call('PUT', '/secrets/STALE', { value: 'new-value' });
+  assert.equal((await call('GET', '/secrets')).body.find((s: any) => s.name === 'STALE').readable, true);
+  for (const name of ['CURRENT', 'STALE']) await call('DELETE', `/secrets/${name}`);
 });
 
 test('schedule: cron with a time zone', async () => {

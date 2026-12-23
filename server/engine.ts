@@ -11,7 +11,7 @@
 //   reject, hang, ignore cancellation) the task still ends in a terminal state.
 
 import { ExpressionError, renderValue, type Scope } from '../shared/expressions.ts';
-import type { RunDetail, RunTrigger, TaskRun, TaskType } from '../shared/types.ts';
+import type { RunDetail, RunStatus, RunTrigger, TaskRun, TaskType } from '../shared/types.ts';
 import { RESULT_LIMIT_BYTES, sleep, type TaskHandler } from './handlers.ts';
 import type { Store } from './store.ts';
 
@@ -24,6 +24,9 @@ export interface EngineOptions {
   /** Looks up a stored secret for {{secrets.NAME}}; null if there is none. */
   resolveSecret: (name: string) => string | null;
 }
+
+/** Called with the run as it is now and the status it had before this change (null for a new run). */
+export type RunListener = (run: RunDetail, previousStatus: RunStatus | null) => void;
 
 const DEFAULTS: EngineOptions = { maxConcurrentTasks: 4, retryBaseDelayMs: 500, now: Date.now, resolveSecret: () => null };
 
@@ -44,7 +47,7 @@ export class Engine {
   private options: EngineOptions;
   /** Tasks whose handler is in flight, keyed by `runId/taskId`. */
   private inFlight = new Map<string, AbortController>();
-  private listeners = new Set<(run: RunDetail) => void>();
+  private listeners = new Set<RunListener>();
   private idleWaiters: Array<() => void> = [];
 
   constructor(
@@ -56,7 +59,7 @@ export class Engine {
   }
 
   /** Subscribe to "this run changed" notifications. Returns an unsubscribe function. */
-  onRunChanged(listener: (run: RunDetail) => void): () => void {
+  onRunChanged(listener: RunListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -66,7 +69,7 @@ export class Engine {
     const pipeline = this.store.getPipeline(pipelineId);
     if (!pipeline) return null;
     const run = this.store.createRun(pipeline, this.options.now(), trigger, triggerBody);
-    this.publish(run.id);
+    this.publish(run.id, null);
     this.schedule();
     return this.store.getRun(run.id);
   }
@@ -88,8 +91,9 @@ export class Engine {
    * succeeded are kept, the rest run again in the same run.
    */
   retryFailed(runId: string): boolean {
+    const before = this.store.getRun(runId)?.status;
     if (!this.store.requeueUnfinishedTasks(runId)) return false;
-    this.publish(runId);
+    this.publish(runId, before);
     this.schedule();
     return true;
   }
@@ -111,12 +115,18 @@ export class Engine {
     return this.inFlight.size === 0 && this.store.activeRunIds().length === 0;
   }
 
-  private publish(runId: string): void {
+  /**
+   * Tells listeners the run changed. `previousStatus` is the status it had
+   * before the change (null for a new run); leave it out when the change did
+   * not touch the run's status.
+   */
+  private publish(runId: string, previousStatus?: RunStatus | null): void {
     const run = this.store.getRun(runId);
     if (!run) return;
+    const previous = previousStatus === undefined ? run.status : previousStatus;
     for (const listener of this.listeners) {
       try {
-        listener(run);
+        listener(run, previous);
       } catch (err) {
         console.error('run listener failed', err);
       }
@@ -128,7 +138,8 @@ export class Engine {
     // Oldest run first, so earlier runs get free slots before later ones.
     for (const runId of this.store.activeRunIds()) {
       try {
-        if (this.advance(runId)) this.publish(runId);
+        const before = this.advance(runId);
+        if (before !== null) this.publish(runId, before);
       } catch (err) {
         console.error(`failed to advance run ${runId}`, err);
       }
@@ -138,10 +149,11 @@ export class Engine {
     }
   }
 
-  /** Returns true if the run's stored state changed. */
-  private advance(runId: string): boolean {
+  /** Returns the status the run had on the way in if its stored state changed, otherwise null. */
+  private advance(runId: string): RunStatus | null {
     const run = this.store.getRun(runId);
-    if (!run) return false;
+    if (!run) return null;
+    const before = run.status;
     const now = this.options.now();
     const byId = new Map(run.tasks.map((t) => [t.taskId, t]));
     let changed = false;
@@ -200,7 +212,7 @@ export class Engine {
           : 'succeeded';
       if (this.store.finishRun(runId, status, now)) changed = true;
     }
-    return changed;
+    return changed ? before : null;
   }
 
   /** Runs one task to a terminal state, retrying as configured. Never throws. */

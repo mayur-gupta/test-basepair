@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { isSecretName } from '../../../shared/expressions.ts';
 import type { SecretInfo } from '../../../shared/types.ts';
 import { api, RequestError } from '../api.ts';
@@ -14,6 +14,7 @@ export function SecretsPage() {
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
 
   const load = useCallback(() => api.listSecrets().then(setSecrets, setLoadError), []);
   useEffect(() => void load(), [load]);
@@ -24,7 +25,8 @@ export function SecretsPage() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!trimmed || nameProblem || !value) return;
+    // `saving`: the button stays focusable during the request, so a second press lands here.
+    if (saving || !trimmed || nameProblem || !value) return;
     setSaving(true);
     setError(null);
     setSaved(null);
@@ -33,6 +35,9 @@ export function SecretsPage() {
       setSaved(trimmed);
       setName('');
       setValue('');
+      // The emptied form disables its button, which would drop keyboard
+      // focus; put it where the next secret starts instead.
+      nameInput.current?.focus();
       await load();
     } catch (err) {
       setError(err as RequestError);
@@ -71,6 +76,7 @@ export function SecretsPage() {
           <label className="field">
             <span className="field-label">Name</span>
             <input
+              ref={nameInput}
               className="input mono"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -91,7 +97,7 @@ export function SecretsPage() {
               autoComplete="new-password"
             />
           </label>
-          <button type="submit" className="btn btn-primary" disabled={saving || !trimmed || !!nameProblem || !value}>
+          <button type="submit" className="btn btn-primary" disabled={!trimmed || !!nameProblem || !value} aria-disabled={saving || undefined}>
             {saving ? 'Saving…' : exists ? 'Replace' : 'Add secret'}
           </button>
         </div>
@@ -126,7 +132,10 @@ export function SecretsPage() {
             <tbody>
               {secrets.map((secret) => (
                 <tr key={secret.name}>
-                  <td className="mono">{secret.name}</td>
+                  <td>
+                    <span className="mono">{secret.name}</span>
+                    {secret.readable ? null : <div className="detail-error small">Cannot be read with the current key. Save it again.</div>}
+                  </td>
                   <td className="mono muted">{`{{secrets.${secret.name}}}`}</td>
                   <td className="nowrap">{formatTime(secret.updatedAt)}</td>
                   <td className="actions">

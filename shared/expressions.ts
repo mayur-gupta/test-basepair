@@ -14,6 +14,23 @@ const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export const isSecretName = (name: string) => SECRET_NAME.test(name) && name.length <= 64;
 
+/**
+ * Whether the text is an http(s) address once its {{expressions}} are filled
+ * in. They are stood in for by "x", so an expression may contain spaces or
+ * "|" and may sit anywhere after the scheme. The server and the pipeline form
+ * both use this, so the form never refuses what the API accepts.
+ */
+export function isHttpUrlTemplate(text: string): boolean {
+  const filled = text.trim().replace(PATTERN, 'x');
+  if (!/^https?:\/\//i.test(filled)) return false;
+  try {
+    new URL(filled);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type Reference =
   | { kind: 'task'; taskId: string; path: string[] }
   | { kind: 'trigger'; path: string[] }

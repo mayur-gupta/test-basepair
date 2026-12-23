@@ -66,6 +66,7 @@ function parseField(text: string, field: Field): Set<number> {
     } else if (range.includes('-')) {
       const [a, b, more] = range.split('-');
       if (more !== undefined) throw new Error(`"${part}" is not a valid ${field.name}.`);
+      if (!a || !b) throw new Error(`"${range}" is not a complete range: write it as low-high, for example ${field.min}-${field.min + 5}.`);
       [from, to] = [parseNumber(a, field), parseNumber(b, field)];
       if (from > to) throw new Error(`"${range}": the range must go from low to high.`);
     } else {

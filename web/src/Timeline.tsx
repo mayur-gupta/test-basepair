@@ -68,7 +68,7 @@ export function Timeline({
       <div className="timeline-row timeline-axis" aria-hidden="true">
         <span className="timeline-label" />
         <span className="timeline-track">
-          <span>0s</span>
+          <span>{formatDuration(0)}</span>
           <span>{formatDuration(span / 2)}</span>
           <span>{formatDuration(span)}</span>
         </span>

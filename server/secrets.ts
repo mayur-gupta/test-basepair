@@ -42,8 +42,18 @@ export class Secrets {
     private now: () => number = Date.now,
   ) {}
 
+  /** Names only. `readable` says whether the value still decrypts, so a changed key shows up before a task fails on it. */
   list(): SecretInfo[] {
-    return this.store.listSecrets();
+    return this.store.listSecrets().map((secret) => ({ ...secret, readable: this.canRead(secret.name) }));
+  }
+
+  private canRead(name: string): boolean {
+    try {
+      this.resolve(name);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   set(name: string, value: string): void {

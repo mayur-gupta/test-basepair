@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { validateGraph } from '../../../shared/dag.ts';
+import { isHttpUrlTemplate } from '../../../shared/expressions.ts';
 import type { HttpConfig, HttpMethod, Pipeline, SimulateConfig, TaskDefinition, TaskType } from '../../../shared/types.ts';
 import { api, RequestError } from '../api.ts';
 import { ErrorNotice, Loading } from '../components.tsx';
@@ -108,7 +109,7 @@ function findProblems(name: string, tasks: Draft[]): string[] {
       if (t.durationSec === '' || !(duration >= 0 && duration <= 600)) problems.push(`${label}: duration must be 0–600 seconds.`);
       if (t.failurePct === '' || !(pct >= 0 && pct <= 100)) problems.push(`${label}: failure chance must be 0–100%.`);
     } else {
-      if (!/^https?:\/\/\S+$/.test(t.url.trim())) problems.push(`${label}: enter a URL starting with http:// or https://.`);
+      if (!isHttpUrlTemplate(t.url)) problems.push(`${label}: enter a URL starting with http:// or https://.`);
       for (const line of headerLines(t.headers)) {
         if (!/^[^\s:]+:\s*\S/.test(line)) problems.push(`${label}: write each header as "Name: value" (problem with "${line.slice(0, 40)}").`);
       }
@@ -220,6 +221,8 @@ function PipelineForm({ mode, source }: { mode: Mode; source?: Pipeline }) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    // The button stays focusable while saving, so a second press lands here.
+    if (saving) return;
     if (problems.length > 0) {
       setShowProblems(true);
       problemsRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -504,7 +507,7 @@ function PipelineForm({ mode, source }: { mode: Mode; source?: Pipeline }) {
         <Link to={source ? `/pipelines/${source.id}` : '/'} className="btn">
           Cancel
         </Link>
-        <button type="submit" className="btn btn-primary" disabled={saving}>
+        <button type="submit" className="btn btn-primary" aria-disabled={saving || undefined}>
           {saving ? 'Saving…' : editing ? 'Save changes' : 'Create pipeline'}
         </button>
       </div>

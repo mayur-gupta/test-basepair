@@ -9,7 +9,7 @@ import { elapsed, formatDuration, formatTime, triggerLabel } from '../format.ts'
 import { ScheduleControl } from '../ScheduleControl.tsx';
 import { WebhookCard } from '../WebhookCard.tsx';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
-import { toSummary } from './PipelinesPage.tsx';
+import { toSummary } from '../runList.ts';
 
 type State = PipelineDetail & { deleted?: boolean };
 
@@ -60,6 +60,9 @@ export function PipelinePage() {
   if (!pipeline) return <Loading error={loadError} />;
 
   const start = async () => {
+    // Buttons stay focusable while their request is in flight (a disabled
+    // button would drop keyboard focus), so a repeat press is ignored here.
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -85,7 +88,7 @@ export function PipelinePage() {
 
   const remove = async () => {
     const history = pipeline.runs.length > 0 ? ` and its ${pipeline.runs.length} run(s)` : '';
-    if (!window.confirm(`Delete "${pipeline.name}"${history}? This cannot be undone.`)) return;
+    if (busy || !window.confirm(`Delete "${pipeline.name}"${history}? This cannot be undone.`)) return;
     setBusy(true);
     setError(null);
     try {
@@ -105,7 +108,7 @@ export function PipelinePage() {
       <div className="page-head">
         <h1>{pipeline.name}</h1>
         <div className="head-actions">
-          <button className="btn btn-danger" onClick={remove} disabled={busy || pipeline.deleted}>
+          <button className="btn btn-danger" onClick={remove} disabled={pipeline.deleted} aria-disabled={busy || undefined}>
             Delete
           </button>
           {pipeline.deleted ? null : (
@@ -118,7 +121,7 @@ export function PipelinePage() {
               </Link>
             </>
           )}
-          <button className="btn btn-primary" onClick={start} disabled={busy || pipeline.deleted}>
+          <button className="btn btn-primary" onClick={start} disabled={pipeline.deleted} aria-disabled={busy || undefined}>
             ▶ Run pipeline
           </button>
         </div>
@@ -243,8 +246,8 @@ export function PipelinePage() {
                       {ACTIVE_RUN_STATUSES.includes(run.status) ? (
                         <button
                           className="btn btn-danger"
-                          onClick={() => cancel(run.id)}
-                          disabled={run.cancelRequested}
+                          onClick={() => (run.cancelRequested ? undefined : cancel(run.id))}
+                          aria-disabled={run.cancelRequested || undefined}
                           aria-label={`Cancel run #${run.number}`}
                         >
                           Cancel run
