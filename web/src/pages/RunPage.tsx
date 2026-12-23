@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import type { RunDetail, ServerEvent, TaskRun } from '../../../shared/types.ts';
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
-import { ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
+import { ErrorNotice, Loading, RunProgress, SettledButton, StatusBadge } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
 import { elapsed, formatDuration, formatTime, triggerLabel } from '../format.ts';
 import { ATTEMPT_LABEL, Timeline } from '../Timeline.tsx';
@@ -42,6 +42,28 @@ function prettyResult(result: string): string {
   return text.length > 20_000 ? `${text.slice(0, 20_000)}\n… (${(text.length - 20_000).toLocaleString()} more characters not shown)` : text;
 }
 
+/**
+ * The buttons in `group` change with `signature`. When the one that had
+ * keyboard focus goes away, focus would fall back to the top of the document;
+ * this puts it on `fallback` instead. Never on the button that took its place:
+ * that one does something else, and a second press would trigger it.
+ */
+function useFocusFallback(signature: string, group: RefObject<HTMLElement | null>, fallback: RefObject<HTMLElement | null>) {
+  const seen = useRef({ signature, hadFocus: false });
+  if (seen.current.signature !== signature) {
+    // Read before React removes the old buttons. Stays set across the
+    // "Loading…" in between two runs, when there is nothing to focus yet.
+    const hadFocus = seen.current.hadFocus || !!group.current?.contains(document.activeElement);
+    seen.current = { signature, hadFocus };
+  }
+  useLayoutEffect(() => {
+    if (!seen.current.hadFocus || !fallback.current) return;
+    seen.current.hadFocus = false;
+    // Only when focus was dropped, not when the user has moved it elsewhere.
+    if (document.activeElement === null || document.activeElement === document.body) fallback.current.focus();
+  }, [signature, group, fallback]);
+}
+
 export function RunPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
@@ -55,6 +77,11 @@ export function RunPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const active = !!run && ACTIVE_RUN_STATUSES.includes(run.status);
   const now = useNow(active);
+  const retryable = run?.status === 'failed' || run?.status === 'cancelled';
+  const heading = useRef<HTMLHeadingElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
+  // Names the set of buttons in the head, so a change of set can be noticed.
+  useFocusFallback(run ? `${run.id}:${active ? 'cancel' : retryable ? 'retry' : 'again'}` : '', actions, heading);
   const nodes = useMemo(
     () => run?.tasks.map((t) => ({ id: t.taskId, dependsOn: t.dependsOn, status: t.status })) ?? [],
     [run],
@@ -102,29 +129,33 @@ export function RunPage() {
         <span>Run #{run.number}</span>
       </nav>
       <div className="page-head">
-        <h1>
+        <h1 ref={heading} tabIndex={-1}>
           Run #{run.number} <StatusBadge status={run.status} note={run.cancelRequested && active ? 'cancelling' : undefined} />
         </h1>
-        <div className="head-actions">
+        <div className="head-actions" ref={actions}>
+          {/* Each button has its own key, so React never turns one into another
+              (which would hand keyboard focus to a different action), and each
+              ignores presses for a moment after it appears. */}
           {active ? (
-            <button className="btn btn-danger" onClick={cancel} aria-disabled={busy || run.cancelRequested || undefined}>
+            <SettledButton key="cancel" className="btn btn-danger" onClick={cancel} aria-disabled={busy || run.cancelRequested || undefined}>
               Cancel run
-            </button>
+            </SettledButton>
           ) : (
             <>
-              {run.status === 'failed' || run.status === 'cancelled' ? (
-                <button
+              {retryable ? (
+                <SettledButton
+                  key="retry"
                   className="btn"
                   onClick={retryFailed}
                   aria-disabled={busy || undefined}
                   title="Continue this run with the task settings it started with: tasks that succeeded are kept, the rest run again. To pick up edits to the pipeline, use Run again."
                 >
                   ↻ Retry unfinished tasks
-                </button>
+                </SettledButton>
               ) : null}
-              <button className="btn btn-primary" onClick={runAgain} aria-disabled={busy || undefined} title="Start a new run from the beginning">
+              <SettledButton key="again" className="btn btn-primary" onClick={runAgain} aria-disabled={busy || undefined} title="Start a new run from the beginning">
                 ▶ Run again
-              </button>
+              </SettledButton>
             </>
           )}
         </div>

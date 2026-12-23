@@ -1145,6 +1145,12 @@ textarea.input {
 .pager .muted {
   margin-right: auto;
 }
+/* Rows of the previous page, kept up while the next page loads. The delay
+   keeps a quick load from flickering. */
+.table-wrap[aria-busy='true'] {
+  opacity: 0.55;
+  transition: opacity 0.15s 0.12s;
+}
 
 /* ---- schedules, webhooks, responses ---- */
 
@@ -1197,6 +1203,9 @@ code {
 @media (max-width: 900px) {
   .shell {
     grid-template-columns: minmax(0, 1fr);
+    /* The bar keeps its own height; the page takes whatever is left, so a
+       short page does not stretch the bar. */
+    grid-template-rows: auto 1fr;
   }
   .sidebar {
     position: static;

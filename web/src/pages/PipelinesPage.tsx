@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import type { PipelineListItem, ServerEvent } from '../../../shared/types.ts';
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
-import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge, statusLabel } from '../components.tsx';
+import { Empty, ErrorNotice, Loading, RunProgress, SettledButton, StatusBadge, statusLabel } from '../components.tsx';
 import { describeSchedule, elapsed, formatRelative } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
 import { toSummary } from '../runList.ts';
@@ -11,7 +11,8 @@ import { toSummary } from '../runList.ts';
 /** How many recent runs the strip on each row shows. */
 const STRIP = 14;
 
-function reduce(list: PipelineListItem[], event: ServerEvent): PipelineListItem[] {
+/** Keeps a list of pipelines current. Shared with the history page's Pipeline filter. */
+export function reducePipelineList(list: PipelineListItem[], event: ServerEvent): PipelineListItem[] {
   switch (event.type) {
     case 'run':
       return list.map((p) => {
@@ -71,7 +72,7 @@ function RunStrip({ pipeline }: { pipeline: PipelineListItem }) {
 }
 
 export function PipelinesPage() {
-  const { data: pipelines, error: loadError } = useLiveResource('pipelines', api.listPipelines, reduce);
+  const { data: pipelines, error: loadError } = useLiveResource('pipelines', api.listPipelines, reducePipelineList);
   const [error, setError] = useActionError();
   const [busy, setBusy] = useState<string | null>(null);
   const anyActive = !!pipelines?.some((p) => p.latestRun && ACTIVE_RUN_STATUSES.includes(p.latestRun.status));
@@ -167,15 +168,17 @@ export function PipelinesPage() {
                 </div>
 
                 <div className="actions">
+                  {/* Appears beside "Run" once that is pressed, so it must not
+                      take the second half of a double-click. */}
                   {active ? (
-                    <button
+                    <SettledButton
                       className="btn btn-danger"
                       onClick={() => (run!.cancelRequested ? undefined : act(p.id, () => api.cancelRun(run!.id)))}
                       aria-disabled={busy === p.id || run!.cancelRequested || undefined}
                       aria-label={`Cancel run #${run!.number} of ${p.name}`}
                     >
                       Cancel run
-                    </button>
+                    </SettledButton>
                   ) : null}
                   <button className="btn" onClick={() => act(p.id, () => api.startRun(p.id))} aria-disabled={busy === p.id || undefined} aria-label={`Run ${p.name}`}>
                     ▶ Run

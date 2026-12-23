@@ -33,6 +33,24 @@ function ensureConnected() {
   };
 }
 
+function disconnect() {
+  source?.close();
+  source = null;
+  if (connection.connected) setConnection({ ...connection, connected: false });
+}
+
+// A page that is left for another address would otherwise keep its stream
+// open (browsers allow only about six connections per site), so close it on
+// the way out. A page brought back by the back button may be restored exactly
+// as it was left, without loading again; `pageshow` reopens the stream, and
+// the reconnect makes mounted pages refetch as after any other drop.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', disconnect);
+  window.addEventListener('pageshow', () => {
+    if (connectionListeners.size > 0) ensureConnected();
+  });
+}
+
 function subscribeConnection(listener: () => void) {
   ensureConnected();
   connectionListeners.add(listener);
@@ -46,6 +64,8 @@ export function useConnection(): Connection {
 export interface LiveResource<T> {
   data: T | null;
   error: RequestError | null;
+  /** True while `data` is still what the previous key loaded (only with `keepPrevious`). */
+  stale: boolean;
 }
 
 /**
@@ -53,11 +73,17 @@ export interface LiveResource<T> {
  * `reduce` folds one server event into the data (return the same object when
  * the event is irrelevant). Events are full snapshots delivered in order, so
  * applying them in arrival order always converges on the server's state.
+ *
+ * When `key` changes the old data is dropped until the new data arrives.
+ * `keepPrevious` hands it back instead, marked `stale`, for a view that would
+ * rather stay on screen than blink (the pages of a list). Stale data is not
+ * updated by events.
  */
 export function useLiveResource<T>(
   key: string,
   fetcher: () => Promise<T>,
   reduce: (current: T, event: ServerEvent) => T,
+  { keepPrevious = false }: { keepPrevious?: boolean } = {},
 ): LiveResource<T> {
   const { generation } = useConnection();
   const [state, setState] = useState<{ key: string; data: T | null; error: RequestError | null }>({
@@ -101,9 +127,9 @@ export function useLiveResource<T>(
     };
   }, [key, generation]);
 
-  // Never show the previous page's data under a new key.
-  if (state.key !== key) return { data: null, error: null };
-  return { data: state.data, error: state.error };
+  // Never show the previous page's data under a new key, unless asked to.
+  if (state.key !== key) return { data: keepPrevious ? state.data : null, error: null, stale: keepPrevious && state.data !== null };
+  return { data: state.data, error: state.error, stale: false };
 }
 
 /**

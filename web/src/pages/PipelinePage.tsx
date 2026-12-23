@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import type { HttpConfig, PipelineDetail, ServerEvent, SimulateConfig, TaskDefinition } from '../../../shared/types.ts';
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
-import { ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
+import { ErrorNotice, Loading, RunProgress, SettledButton, StatusBadge } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
 import { elapsed, formatDuration, formatTime, triggerLabel } from '../format.ts';
 import { ScheduleControl } from '../ScheduleControl.tsx';
@@ -243,15 +243,17 @@ export function PipelinePage() {
                     <td className="nowrap">{formatTime(run.startedAt ?? run.createdAt)}</td>
                     <td className="nowrap num">{elapsed(run.startedAt, run.finishedAt, now)}</td>
                     <td className="actions">
+                      {/* A new run's row pushes the others down, so this can
+                          appear under a pointer that was aiming elsewhere. */}
                       {ACTIVE_RUN_STATUSES.includes(run.status) ? (
-                        <button
+                        <SettledButton
                           className="btn btn-danger"
                           onClick={() => (run.cancelRequested ? undefined : cancel(run.id))}
                           aria-disabled={run.cancelRequested || undefined}
                           aria-label={`Cancel run #${run.number}`}
                         >
                           Cancel run
-                        </button>
+                        </SettledButton>
                       ) : null}
                     </td>
                   </tr>

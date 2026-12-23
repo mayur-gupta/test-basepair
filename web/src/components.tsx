@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { type ComponentProps, type ReactNode, useLayoutEffect, useRef } from 'react';
 import { Link } from 'react-router';
 import type { RunStatus, RunSummary, TaskStatus } from '../../shared/types.ts';
 import type { RequestError } from './api.ts';
@@ -51,6 +51,38 @@ export function RunProgress({ run }: { run: RunSummary }) {
         {done}/{total}
       </span>
     </div>
+  );
+}
+
+/** How long a button that has just appeared ignores presses: a little over a slow double-click. */
+const SETTLE_MS = 500;
+
+/**
+ * A button for an action that shows up in answer to another press, often in
+ * the same spot (Cancel where Run was, Turn off where Turn on was). The second
+ * half of a double-click or double-tap, or a key that is still held down,
+ * would otherwise land on it and undo what the first press did. So it ignores
+ * presses for a moment after it appears, and key repeats always.
+ * Give it a `key` of its own so it is a new element whenever it appears.
+ */
+export function SettledButton({ onClick, onKeyDown, ...rest }: ComponentProps<'button'>) {
+  const appearedAt = useRef(0);
+  useLayoutEffect(() => {
+    appearedAt.current = performance.now();
+  }, []);
+  return (
+    <button
+      {...rest}
+      onClick={(event) => {
+        if (performance.now() - appearedAt.current < SETTLE_MS) return;
+        onClick?.(event);
+      }}
+      onKeyDown={(event) => {
+        // A held Enter presses the button again on every repeat.
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+        onKeyDown?.(event);
+      }}
+    />
   );
 }
 

@@ -194,7 +194,7 @@ Creating a pipeline:
 
 **The single-server check uses a lock file holding the process id.** It clears itself after a crash, but in the rare case that the operating system has given the old id to an unrelated program, the app will refuse to start until `data/server.lock` is deleted.
 
-**Server-sent events with full snapshots.** SSE is one-directional, runs over plain HTTP and reconnects by itself, which is all this needs. Sending the whole run on each change keeps the client trivial and self-correcting, at the price of larger messages, more so now that snapshots carry task responses; very large pipelines would want deltas. Every browser receives every event because there are no users to scope them to.
+**Server-sent events with full snapshots.** SSE is one-directional, runs over plain HTTP and reconnects by itself, which is all this needs. Sending the whole run on each change keeps the client trivial and self-correcting, at the price of larger messages, more so now that snapshots carry task responses; very large pipelines would want deltas. Every browser receives every event because there are no users to scope them to. Each open tab holds one connection, and browsers allow about six per site over HTTP/1.1, so more than about five tabs on the app at once will stall.
 
 **A timeout stops waiting, not necessarily the work.** The engine moves on when the time limit passes. Handlers that honour the abort signal (both built-in ones do) stop too; one that ignored it would keep running in the background with its result discarded.
 

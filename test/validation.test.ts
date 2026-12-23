@@ -83,3 +83,15 @@ test('the API accepts and refuses the same URLs as the shared check', () => {
   assert.equal(withUrl('http://127.0.0.1:3000/api/runs/{{ run.id }}').ok, true);
   assert.equal(withUrl('{{secrets.URL}}').ok, false);
 });
+
+test('a missing URL is reported once, not also as a malformed one', () => {
+  const withUrl = (url: string) => validatePipelineInput({ name: 'p', tasks: [{ id: 'a', type: 'http', config: { url } }] });
+  for (const url of ['', '   ']) {
+    const result = withUrl(url);
+    assert.ok(!result.ok);
+    assert.deepEqual(result.errors, ['tasks.0.config.url: A URL is required.']);
+  }
+  const malformed = withUrl('ftp://x');
+  assert.ok(!malformed.ok);
+  assert.deepEqual(malformed.errors, ['tasks.0.config.url: Must be an http(s) URL.']);
+});

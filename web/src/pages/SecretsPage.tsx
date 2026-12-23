@@ -15,6 +15,7 @@ export function SecretsPage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const valueInput = useRef<HTMLInputElement>(null);
 
   const load = useCallback(() => api.listSecrets().then(setSecrets, setLoadError), []);
   useEffect(() => void load(), [load]);
@@ -89,6 +90,7 @@ export function SecretsPage() {
           <label className="field field-grow">
             <span className="field-label">Value</span>
             <input
+              ref={valueInput}
               className="input mono"
               type="password"
               value={value}
@@ -139,7 +141,14 @@ export function SecretsPage() {
                   <td className="mono muted">{`{{secrets.${secret.name}}}`}</td>
                   <td className="nowrap">{formatTime(secret.updatedAt)}</td>
                   <td className="actions">
-                    <button className="btn" onClick={() => setName(secret.name)}>
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        setName(secret.name);
+                        // The name is filled in; the new value is what is left to type.
+                        valueInput.current?.focus();
+                      }}
+                    >
                       Replace
                     </button>
                     <button className="btn btn-quiet btn-danger" onClick={() => remove(secret)} aria-label={`Delete ${secret.name}`}>

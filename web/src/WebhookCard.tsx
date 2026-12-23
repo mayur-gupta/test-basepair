@@ -1,13 +1,32 @@
 // Turning a pipeline's webhook on and off, and showing the URL to call.
 
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { Pipeline } from '../../shared/types.ts';
 import { api, type RequestError } from './api.ts';
+import { SettledButton } from './components.tsx';
 
 export function WebhookCard({ pipeline, disabled, onError }: { pipeline: Pipeline; disabled?: boolean; onError: (error: RequestError | null) => void }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const url = pipeline.webhookToken ? `${window.location.origin}/api/hooks/${pipeline.webhookToken}` : null;
+
+  // Turning the webhook on or off replaces the pressed button with its
+  // opposite. If the pressed one had keyboard focus, hand it to the new one
+  // so it does not fall back to the top of the document.
+  const on = url !== null;
+  const turnOn = useRef<HTMLButtonElement>(null);
+  const turnOff = useRef<HTMLButtonElement>(null);
+  const swap = useRef({ on, hadFocus: false });
+  if (swap.current.on !== on) {
+    // Read before React removes the old button.
+    const leaving = on ? turnOn.current : turnOff.current;
+    swap.current = { on, hadFocus: leaving !== null && document.activeElement === leaving };
+  }
+  useLayoutEffect(() => {
+    if (!swap.current.hadFocus) return;
+    swap.current.hadFocus = false;
+    (on ? turnOff : turnOn).current?.focus();
+  }, [on]);
 
   const change = async (enabled: boolean, regenerate = false) => {
     // The buttons stay focusable while saving (a disabled button would drop
@@ -52,14 +71,16 @@ export function WebhookCard({ pipeline, disabled, onError }: { pipeline: Pipelin
             >
               New address
             </button>
-            <button className="btn btn-danger" disabled={disabled} aria-disabled={busy || undefined} onClick={() => change(false)}>
+            {/* Settled: takes focus from "Turn on", so the same key press, held
+                or repeated, must not turn the webhook straight off again. */}
+            <SettledButton ref={turnOff} className="btn btn-danger" disabled={disabled} aria-disabled={busy || undefined} onClick={() => change(false)}>
               Turn off
-            </button>
+            </SettledButton>
           </div>
         ) : (
-          <button className="btn" disabled={disabled} aria-disabled={busy || undefined} onClick={() => change(true)}>
+          <SettledButton ref={turnOn} className="btn" disabled={disabled} aria-disabled={busy || undefined} onClick={() => change(true)}>
             Turn on
-          </button>
+          </SettledButton>
         )}
       </div>
       {url ? (

@@ -23,7 +23,13 @@ const common = {
 };
 
 /** An http(s) address, which may contain {{expressions}}. */
-const urlTemplate = z.string().trim().min(1, 'A URL is required.').max(2000, 'The URL is too long.').refine(isHttpUrlTemplate, 'Must be an http(s) URL.');
+const urlTemplate = z
+  .string()
+  .trim()
+  .min(1, 'A URL is required.')
+  .max(2000, 'The URL is too long.')
+  // An empty URL has already been reported as missing; one message is enough.
+  .refine((url) => url === '' || isHttpUrlTemplate(url), 'Must be an http(s) URL.');
 
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
 

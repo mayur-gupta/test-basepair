@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import type { PipelineListItem, RunPage, RunStatus, RunSummary, ServerEvent } from '../../../shared/types.ts';
+import type { RunPage, RunStatus, RunSummary, ServerEvent } from '../../../shared/types.ts';
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge, statusLabel } from '../components.tsx';
 import { elapsed, formatTime, triggerLabel } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
 import { reduceRunPage } from '../runList.ts';
+import { reducePipelineList } from './PipelinesPage.tsx';
 
 const PAGE_SIZE = 20;
 const STATUSES: RunStatus[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
@@ -25,18 +26,21 @@ export function HistoryPage() {
   const pipelineId = params.get('pipeline') ?? '';
   const page = parsePage(params.get('page'));
 
-  const [pipelines, setPipelines] = useState<PipelineListItem[]>([]);
-  useEffect(() => {
-    api.listPipelines().then(setPipelines, () => {});
-  }, []);
+  // Live, so a pipeline created or renamed elsewhere shows up in the filter.
+  const { data: pipelineList } = useLiveResource('pipelines', api.listPipelines, reducePipelineList);
+  const pipelines = pipelineList ?? [];
 
   const reduce = (data: RunPage, event: ServerEvent): RunPage =>
     reduceRunPage(data, event, { status, pipelineId, page, pageSize: PAGE_SIZE });
 
-  const { data, error: loadError } = useLiveResource<RunPage>(
+  // The rows of the previous page or filter stay up (dimmed) while the next
+  // ones load. Taking the table away for that moment would also take away the
+  // pager button that was just pressed, and keyboard focus with it.
+  const { data, error: loadError, stale } = useLiveResource<RunPage>(
     `history:${status ?? ''}:${pipelineId}:${page}`,
     () => api.listRuns({ status, pipelineId: pipelineId || undefined, limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
     reduce,
+    { keepPrevious: true },
   );
   const [error, setError] = useActionError();
   const anyActive = !!data?.runs.some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
@@ -70,7 +74,14 @@ export function HistoryPage() {
   // A page past the end (an old link, a hand-edited address, or runs that
   // were deleted since) has nothing to show and no way back, so go to the
   // last page there is. Replacing keeps the dead address out of the history.
-  const pastEnd = !!data && page >= pages;
+  // Judged on this page's own answer only, not on rows left from the last one.
+  const pastEnd = !!data && !stale && page >= pages;
+
+  // The filtered pipeline stays in the list when it is not among the
+  // pipelines (deleted, or the list has not loaded), so the box never reads
+  // "All pipelines" over a filtered table.
+  const unlisted = pipelineId !== '' && !pipelines.some((p) => p.id === pipelineId);
+  const unlistedName = data?.runs.find((r) => r.pipelineId === pipelineId)?.pipelineName ?? (pipelineList ? 'Deleted pipeline' : 'Selected pipeline');
   useEffect(() => {
     if (!pastEnd) return;
     const next = new URLSearchParams(params);
@@ -99,6 +110,7 @@ export function HistoryPage() {
             <span className="field-label">Pipeline</span>
             <select className="input" value={pipelineId} onChange={(e) => update({ pipeline: e.target.value })}>
               <option value="">All pipelines</option>
+              {unlisted ? <option value={pipelineId}>{unlistedName}</option> : null}
               {pipelines.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -126,7 +138,7 @@ export function HistoryPage() {
         </Empty>
       ) : (
         <>
-          <div className="card table-wrap">
+          <div className="card table-wrap" aria-busy={stale || undefined}>
             <table className="table">
               <thead>
                 <tr>
@@ -179,10 +191,12 @@ export function HistoryPage() {
             <span className="muted">
               {data.total} {data.total === 1 ? 'run' : 'runs'}, page {page + 1} of {pages}
             </span>
-            <button className="btn" onClick={() => update({ page: String(page) })} disabled={page === 0}>
+            {/* aria-disabled, not disabled: a button that reaches the first or
+                last page keeps keyboard focus, and its press is ignored. */}
+            <button className="btn" onClick={() => (page === 0 ? undefined : update({ page: String(page) }))} aria-disabled={page === 0 || undefined}>
               Newer
             </button>
-            <button className="btn" onClick={() => update({ page: String(page + 2) })} disabled={page + 1 >= pages}>
+            <button className="btn" onClick={() => (page + 1 >= pages ? undefined : update({ page: String(page + 2) }))} aria-disabled={page + 1 >= pages || undefined}>
               Older
             </button>
           </div>
