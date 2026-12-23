@@ -643,3 +643,149 @@ h2 {
     padding: 10px 12px;
   }
 }
+
+/* ---- navigation ---- */
+
+.nav {
+  display: flex;
+  gap: 4px;
+  margin-right: auto;
+}
+.nav a {
+  padding: 5px 10px;
+  border-radius: 8px;
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 550;
+}
+.nav a:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.nav a.active {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+/* ---- history ---- */
+
+.filters {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.filters .field {
+  min-width: 170px;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.pager .muted {
+  margin-right: auto;
+}
+.card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.input-inline {
+  width: auto;
+  max-width: 100%;
+}
+
+/* ---- run timeline ---- */
+
+.timeline {
+  display: grid;
+  gap: 2px;
+}
+.timeline-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 180px) 1fr;
+  align-items: center;
+  gap: 12px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.timeline-row:hover,
+.timeline-row.is-selected {
+  background: var(--surface-2);
+}
+.timeline-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.87rem;
+}
+.timeline-track {
+  position: relative;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+.timeline-row:hover .timeline-track,
+.timeline-row.is-selected .timeline-track {
+  background: var(--border);
+}
+.timeline-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  background: var(--c);
+}
+.timeline-bar.status-running {
+  opacity: 0.7;
+}
+.timeline-axis {
+  cursor: default;
+  pointer-events: none;
+}
+.timeline-axis .timeline-track {
+  display: flex;
+  justify-content: space-between;
+  height: auto;
+  background: none;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+/* ---- attempt history ---- */
+
+.attempts {
+  margin-top: 4px;
+  font-size: 0.87rem;
+  color: var(--muted);
+}
+.attempts summary {
+  cursor: pointer;
+}
+.attempts ol {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    flex-wrap: wrap;
+  }
+  .timeline-row {
+    grid-template-columns: 90px 1fr;
+  }
+}
+
+.head-actions {
+  flex-wrap: wrap;
+}

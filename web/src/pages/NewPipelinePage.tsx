@@ -1,9 +1,9 @@
-import { type FormEvent, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { validateGraph } from '../../../shared/dag.ts';
-import type { TaskType } from '../../../shared/types.ts';
+import type { HttpConfig, Pipeline, SimulateConfig, TaskDefinition, TaskType } from '../../../shared/types.ts';
 import { api, RequestError } from '../api.ts';
-import { ErrorNotice } from '../components.tsx';
+import { ErrorNotice, Loading } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
 import { useActionError } from '../live.ts';
 
@@ -45,6 +45,29 @@ function example(): { name: string; tasks: Draft[] } {
   const scan = draft({ id: 'virus_scan', dependsOn: [fetch.key], durationSec: '2', failurePct: '40', retries: '2' });
   const publish = draft({ id: 'publish', dependsOn: [resize.key, scan.key], durationSec: '1' });
   return { name: 'Image upload', tasks: [fetch, resize, scan, publish] };
+}
+
+/** Turns a saved definition back into editable form rows. */
+function toDrafts(tasks: TaskDefinition[]): Draft[] {
+  const rows = tasks.map((task) => {
+    if (task.type === 'http') {
+      const config = task.config as HttpConfig;
+      return draft({ id: task.id, type: 'http', url: config.url, method: config.method });
+    }
+    const config = task.config as SimulateConfig;
+    return draft({
+      id: task.id,
+      durationSec: String(config.durationMs / 1000),
+      failurePct: String(Number((config.failureRate * 100).toFixed(4))),
+    });
+  });
+  const keyOf = new Map(tasks.map((task, i) => [task.id, rows[i].key]));
+  return rows.map((row, i) => ({
+    ...row,
+    retries: String(tasks[i].retries),
+    timeoutSec: String(tasks[i].timeoutMs / 1000),
+    dependsOn: tasks[i].dependsOn.map((id) => keyOf.get(id)!).filter(Boolean),
+  }));
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_.-]+$/;
@@ -96,10 +119,42 @@ function toPayload(name: string, tasks: Draft[]) {
   };
 }
 
+type Mode = 'new' | 'copy' | 'edit';
+
 export function NewPipelinePage() {
+  const [params] = useSearchParams();
+  const from = params.get('from');
+  return from ? <LoadThenForm key={from} id={from} mode="copy" /> : <PipelineForm mode="new" />;
+}
+
+export function EditPipelinePage() {
+  const { id = '' } = useParams();
+  return <LoadThenForm key={id} id={id} mode="edit" />;
+}
+
+function LoadThenForm({ id, mode }: { id: string; mode: Mode }) {
+  const [state, setState] = useState<{ pipeline?: Pipeline; error?: RequestError }>({});
+  useEffect(() => {
+    let current = true;
+    api.getPipeline(id).then(
+      (pipeline) => current && setState({ pipeline }),
+      (error) => current && setState({ error }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [id]);
+  if (!state.pipeline) return <Loading error={state.error ?? null} />;
+  return <PipelineForm mode={mode} source={state.pipeline} />;
+}
+
+function PipelineForm({ mode, source }: { mode: Mode; source?: Pipeline }) {
   const navigate = useNavigate();
-  const [name, setName] = useState('');
-  const [tasks, setTasks] = useState<Draft[]>(() => [draft()]);
+  const editing = mode === 'edit' && source;
+  const [name, setName] = useState(() =>
+    !source ? '' : mode === 'edit' ? source.name : `Copy of ${source.name}`.slice(0, 120),
+  );
+  const [tasks, setTasks] = useState<Draft[]>(() => (source ? toDrafts(source.tasks) : [draft()]));
   const [showProblems, setShowProblems] = useState(false);
   const [error, setError] = useActionError();
   const [saving, setSaving] = useState(false);
@@ -134,7 +189,8 @@ export function NewPipelinePage() {
     setSaving(true);
     setError(null);
     try {
-      const pipeline = await api.createPipeline(toPayload(name, tasks));
+      const payload = toPayload(name, tasks);
+      const pipeline = editing ? await api.updatePipeline(source.id, payload) : await api.createPipeline(payload);
       navigate(`/pipelines/${pipeline.id}`);
     } catch (err) {
       setError(err instanceof RequestError ? err : new RequestError(String(err), 0));
@@ -145,14 +201,26 @@ export function NewPipelinePage() {
   return (
     <form onSubmit={submit} noValidate>
       <nav className="crumbs" aria-label="Breadcrumb">
-        <Link to="/">Pipelines</Link> <span aria-hidden="true">/</span> <span>New pipeline</span>
+        <Link to="/">Pipelines</Link> <span aria-hidden="true">/</span>{' '}
+        {editing ? (
+          <>
+            <Link to={`/pipelines/${source.id}`}>{source.name}</Link> <span aria-hidden="true">/</span> <span>Edit</span>
+          </>
+        ) : (
+          <span>New pipeline</span>
+        )}
       </nav>
       <div className="page-head">
-        <h1>New pipeline</h1>
-        <button type="button" className="btn" onClick={loadExample}>
-          Fill with an example
-        </button>
+        <h1>{editing ? 'Edit pipeline' : 'New pipeline'}</h1>
+        {mode === 'new' ? (
+          <button type="button" className="btn" onClick={loadExample}>
+            Fill with an example
+          </button>
+        ) : null}
       </div>
+      {editing ? (
+        <p className="muted">Changes apply to future runs. Runs that already exist keep the tasks they started with.</p>
+      ) : null}
 
       <section className="card">
         <label className="field">
@@ -331,11 +399,11 @@ export function NewPipelinePage() {
       </div>
 
       <div className="form-actions">
-        <Link to="/" className="btn">
+        <Link to={source ? `/pipelines/${source.id}` : '/'} className="btn">
           Cancel
         </Link>
         <button type="submit" className="btn btn-primary" disabled={saving}>
-          {saving ? 'Saving…' : 'Create pipeline'}
+          {saving ? 'Saving…' : editing ? 'Save changes' : 'Create pipeline'}
         </button>
       </div>
     </form>

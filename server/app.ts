@@ -1,8 +1,9 @@
 // HTTP API and the server-sent-events stream that keeps browsers current.
 
 import express, { type NextFunction, type Request, type Response } from 'express';
-import type { ApiError, PipelineDetail, ServerEvent } from '../shared/types.ts';
+import type { ApiError, PipelineDetail, RunStatus, ServerEvent } from '../shared/types.ts';
 import type { Engine } from './engine.ts';
+import type { Scheduler } from './scheduler.ts';
 import type { Store } from './store.ts';
 import { validatePipelineInput } from './validation.ts';
 
@@ -41,7 +42,9 @@ export class EventHub {
   }
 }
 
-export function createApp(store: Store, engine: Engine, hub: EventHub) {
+const RUN_STATUSES: RunStatus[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
+
+export function createApp(store: Store, engine: Engine, hub: EventHub, scheduler: Scheduler) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
@@ -76,6 +79,26 @@ export function createApp(store: Store, engine: Engine, hub: EventHub) {
     res.json(detail);
   });
 
+  api.put('/pipelines/:id', (req, res) => {
+    if (!store.getPipeline(req.params.id)) return fail(res, 404, 'Pipeline not found.');
+    const result = validatePipelineInput(req.body);
+    if (!result.ok) return fail(res, 400, 'The pipeline definition is not valid.', result.errors);
+    // Runs already queued or finished keep the graph they were created with.
+    const pipeline = store.updatePipeline(req.params.id, result.name, result.tasks)!;
+    hub.send({ type: 'pipeline.updated', pipeline });
+    res.json(pipeline);
+  });
+
+  api.put('/pipelines/:id/schedule', (req, res) => {
+    const every = req.body?.everySeconds;
+    if (every !== null && !(Number.isInteger(every) && every >= 10 && every <= 7 * 86_400)) {
+      return fail(res, 400, 'everySeconds must be null (off) or a whole number from 10 to 604800.');
+    }
+    const pipeline = scheduler.setSchedule(req.params.id, every);
+    if (!pipeline) return fail(res, 404, 'Pipeline not found.');
+    res.json(pipeline);
+  });
+
   api.delete('/pipelines/:id', (req, res) => {
     if (!store.getPipeline(req.params.id)) return fail(res, 404, 'Pipeline not found.');
     if (store.hasActiveRuns(req.params.id)) {
@@ -92,6 +115,25 @@ export function createApp(store: Store, engine: Engine, hub: EventHub) {
     res.status(201).json(run);
   });
 
+  api.get('/runs', (req, res) => {
+    const { status, pipelineId } = req.query;
+    if (status !== undefined && !RUN_STATUSES.includes(status as RunStatus)) {
+      return fail(res, 400, `status must be one of: ${RUN_STATUSES.join(', ')}.`);
+    }
+    const clamp = (value: unknown, fallback: number, max: number) => {
+      const n = Number(value ?? fallback);
+      return Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback;
+    };
+    res.json(
+      store.searchRuns({
+        status: status as RunStatus | undefined,
+        pipelineId: typeof pipelineId === 'string' && pipelineId ? pipelineId : undefined,
+        limit: Math.max(1, clamp(req.query.limit, 25, 100)),
+        offset: clamp(req.query.offset, 0, Number.MAX_SAFE_INTEGER),
+      }),
+    );
+  });
+
   api.get('/runs/:id', (req, res) => {
     const run = store.getRun(req.params.id);
     if (!run) return fail(res, 404, 'Run not found.');
@@ -102,6 +144,13 @@ export function createApp(store: Store, engine: Engine, hub: EventHub) {
     const run = store.getRun(req.params.id);
     if (!run) return fail(res, 404, 'Run not found.');
     if (!engine.cancel(run.id)) return fail(res, 409, 'This run has already finished or is already being cancelled.');
+    res.json(store.getRun(run.id));
+  });
+
+  api.post('/runs/:id/retry', (req, res) => {
+    const run = store.getRun(req.params.id);
+    if (!run) return fail(res, 404, 'Run not found.');
+    if (!engine.retryFailed(run.id)) return fail(res, 409, 'Only a failed or cancelled run can be retried.');
     res.json(store.getRun(run.id));
   });
 

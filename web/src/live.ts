@@ -89,8 +89,9 @@ export function useLiveResource<T>(
       (err) => {
         if (cancelled) return;
         const error = err instanceof RequestError ? err : new RequestError(String(err), 0);
-        // Keep showing what we have if a background refresh fails.
-        setState((s) => (s.key === key && s.data !== null ? s : { key, data: null, error }));
+        // If a background refresh cannot reach the server, keep showing what
+        // we have. Any real answer (such as "not found") replaces it.
+        setState((s) => (error.status === 0 && s.key === key && s.data !== null ? s : { key, data: null, error }));
       },
     );
 

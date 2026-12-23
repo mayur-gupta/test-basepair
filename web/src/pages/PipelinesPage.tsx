@@ -4,7 +4,7 @@ import type { PipelineListItem, RunDetail, RunSummary, ServerEvent } from '../..
 import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { Empty, ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
-import { elapsed, formatRelative } from '../format.ts';
+import { elapsed, formatInterval, formatRelative } from '../format.ts';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
 
 export function toSummary(run: RunDetail): RunSummary {
@@ -24,6 +24,8 @@ function reduce(list: PipelineListItem[], event: ServerEvent): PipelineListItem[
       return list.some((p) => p.id === event.pipeline.id)
         ? list
         : [{ ...event.pipeline, runCount: 0, latestRun: null }, ...list];
+    case 'pipeline.updated':
+      return list.map((p) => (p.id === event.pipeline.id ? { ...p, ...event.pipeline } : p));
     case 'pipeline.deleted':
       return list.filter((p) => p.id !== event.pipelineId);
   }
@@ -100,6 +102,7 @@ export function PipelinesPage() {
                       <div className="muted small">
                         {p.tasks.length} {p.tasks.length === 1 ? 'task' : 'tasks'} · {p.runCount}{' '}
                         {p.runCount === 1 ? 'run' : 'runs'}
+                        {p.schedule ? ` · runs ${formatInterval(p.schedule.everySeconds)}` : ''}
                       </div>
                     </td>
                     {run ? (

@@ -5,7 +5,8 @@ import { ACTIVE_RUN_STATUSES } from '../../../shared/types.ts';
 import { api, type RequestError } from '../api.ts';
 import { ErrorNotice, Loading, RunProgress, StatusBadge } from '../components.tsx';
 import { Dag } from '../Dag.tsx';
-import { elapsed, formatTime } from '../format.ts';
+import { elapsed, formatDuration, formatTime } from '../format.ts';
+import { ATTEMPT_LABEL, Timeline } from '../Timeline.tsx';
 import { useActionError, useLiveResource, useNow } from '../live.ts';
 import { describeTask } from './PipelinePage.tsx';
 
@@ -64,6 +65,7 @@ export function RunPage() {
   // The response is deliberately ignored: the event stream delivers the
   // result, and a response that arrives after a newer event would be stale.
   const cancel = () => act(async () => void (await api.cancelRun(run.id)));
+  const retryFailed = () => act(async () => void (await api.retryRun(run.id)));
   const runAgain = () =>
     act(async () => {
       const next = await api.startRun(run.pipelineId);
@@ -95,15 +97,31 @@ export function RunPage() {
               Cancel run
             </button>
           ) : (
-            <button className="btn btn-primary" onClick={runAgain} disabled={busy}>
-              ▶ Run again
-            </button>
+            <>
+              {run.status === 'failed' || run.status === 'cancelled' ? (
+                <button
+                  className="btn"
+                  onClick={retryFailed}
+                  disabled={busy}
+                  title="Continue this run: tasks that succeeded are kept, the rest run again"
+                >
+                  ↻ Retry unfinished tasks
+                </button>
+              ) : null}
+              <button className="btn btn-primary" onClick={runAgain} disabled={busy} title="Start a new run from the beginning">
+                ▶ Run again
+              </button>
+            </>
           )}
         </div>
       </div>
       <ErrorNotice error={error} onDismiss={() => setError(null)} />
 
       <dl className="facts card">
+        <div>
+          <dt>Started by</dt>
+          <dd>{run.trigger === 'schedule' ? 'Schedule' : 'Manual'}</dd>
+        </div>
         <div>
           <dt>Queued</dt>
           <dd>{formatTime(run.createdAt)}</dd>
@@ -156,6 +174,11 @@ export function RunPage() {
       </section>
 
       <section className="card">
+        <h2>Timeline</h2>
+        <Timeline run={run} now={now} selected={selected} onSelect={select} />
+      </section>
+
+      <section className="card">
         <h2>Tasks</h2>
         <div className="table-wrap">
           <table className="table">
@@ -189,7 +212,23 @@ export function RunPage() {
                     <td className="nowrap">{formatTime(task.startedAt)}</td>
                     <td className="nowrap">{ran ? formatTime(task.finishedAt) : '–'}</td>
                     <td className="num nowrap">{elapsed(task.startedAt, task.finishedAt, now)}</td>
-                    <td className={`detail detail-${detail.tone}`}>{detail.text}</td>
+                    <td className="detail">
+                      <span className={`detail-${detail.tone}`}>{detail.text}</span>
+                      {task.attemptLog.length > 1 ? (
+                        <details className="attempts">
+                          <summary>All {task.attemptLog.length} attempts</summary>
+                          <ol>
+                            {task.attemptLog.map((a) => (
+                              <li key={a.number}>
+                                {formatTime(a.startedAt)}: {ATTEMPT_LABEL[a.status]}
+                                {a.finishedAt !== null ? ` after ${formatDuration(a.finishedAt - a.startedAt)}` : ''}
+                                {a.error ? `. ${a.error}` : ''}
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
+                      ) : null}
+                    </td>
                   </tr>
                 );
               })}

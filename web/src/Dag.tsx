@@ -44,14 +44,16 @@ interface Point {
 
 function layout(nodes: DagNode[]) {
   const levels = computeLevels(nodes);
-  const columns: Slot[][] = [];
+  // Dense on purpose: while a draft contains a cycle, some levels can be empty.
+  const depth = Math.max(0, ...levels.values()) + 1;
+  const columns: Slot[][] = Array.from({ length: depth }, () => []);
   const slots = new Map<string, Slot>();
   const edges: Edge[] = [];
 
   for (const node of nodes) {
     const slot: Slot = { key: node.id, node, from: [], height: NODE_H };
     slots.set(node.id, slot);
-    (columns[levels.get(node.id) ?? 0] ??= []).push(slot);
+    columns[levels.get(node.id) ?? 0].push(slot);
   }
 
   for (const node of nodes) {

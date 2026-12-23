@@ -22,6 +22,24 @@ export function formatTime(timestamp: number | null): string {
   return sameDay ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
 
+/** "every 5 min", "every 2 h" */
+export function formatInterval(seconds: number): string {
+  if (seconds < 60) return `every ${seconds} s`;
+  if (seconds < 3600) return `every ${Math.round(seconds / 60)} min`;
+  if (seconds < 86_400) return `every ${Math.round(seconds / 3600)} h`;
+  return seconds === 86_400 ? 'every day' : `every ${Math.round(seconds / 86_400)} days`;
+}
+
+/** Time until a moment in the future: "in 42s", "in 3 min". */
+export function formatUntil(timestamp: number, now: number): string {
+  const seconds = Math.round((timestamp - now) / 1000);
+  if (seconds <= 0) return 'any moment';
+  if (seconds < 60) return `in ${seconds}s`;
+  if (seconds < 3600) return `in ${Math.round(seconds / 60)} min`;
+  if (seconds < 86_400) return `in ${Math.round(seconds / 3600)} h`;
+  return `on ${formatTime(timestamp)}`;
+}
+
 export function formatRelative(timestamp: number, now: number): string {
   const seconds = Math.max(0, Math.round((now - timestamp) / 1000));
   if (seconds < 5) return 'just now';

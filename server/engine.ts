@@ -10,7 +10,7 @@
 // - A task's handler is the only untrusted code. Whatever it does (throw,
 //   reject, hang, ignore cancellation) the task still ends in a terminal state.
 
-import type { RunDetail, TaskRun, TaskType } from '../shared/types.ts';
+import type { RunDetail, RunTrigger, TaskRun, TaskType } from '../shared/types.ts';
 import { sleep, type TaskHandler } from './handlers.ts';
 import type { Store } from './store.ts';
 
@@ -54,10 +54,10 @@ export class Engine {
   }
 
   /** Queue a new run of the pipeline. */
-  enqueue(pipelineId: string): RunDetail | null {
+  enqueue(pipelineId: string, trigger: RunTrigger = 'manual'): RunDetail | null {
     const pipeline = this.store.getPipeline(pipelineId);
     if (!pipeline) return null;
-    const run = this.store.createRun(pipeline, this.options.now());
+    const run = this.store.createRun(pipeline, this.options.now(), trigger);
     this.publish(run.id);
     this.schedule();
     return this.store.getRun(run.id);
@@ -75,9 +75,20 @@ export class Engine {
     return true;
   }
 
+  /**
+   * Resume a failed or cancelled run from where it stopped: tasks that
+   * succeeded are kept, the rest run again in the same run.
+   */
+  retryFailed(runId: string): boolean {
+    if (!this.store.requeueUnfinishedTasks(runId)) return false;
+    this.publish(runId);
+    this.schedule();
+    return true;
+  }
+
   /** Call once at startup: resume runs that were active when the process died. */
   recover(): number {
-    const requeued = this.store.requeueInterruptedTasks();
+    const requeued = this.store.requeueInterruptedTasks(this.options.now());
     this.schedule();
     return requeued;
   }
@@ -148,6 +159,7 @@ export class Engine {
     //    global concurrency limit. Independent tasks start in the same pass,
     //    which is what makes them run concurrently.
     for (const task of run.tasks) {
+      if (run.cancelRequested) break;
       if (this.inFlight.size >= this.options.maxConcurrentTasks) break;
       if (task.status !== 'pending') continue;
       if (!task.dependsOn.every((d) => byId.get(d)!.status === 'succeeded')) continue;
@@ -181,7 +193,14 @@ export class Engine {
 
     try {
       for (let attempt = firstAttempt; ; attempt++) {
+        const attemptId = this.store.beginAttempt(runId, task.taskId, this.options.now());
         const result = await this.attempt(task, attempt, cancel.signal);
+        this.store.endAttempt(
+          attemptId,
+          result.ok ? 'succeeded' : cancel.signal.aborted ? 'cancelled' : 'failed',
+          result.ok ? null : result.error,
+          this.options.now(),
+        );
         if (result.ok) {
           finish('succeeded', { output: result.output });
           break;
@@ -214,8 +233,14 @@ export class Engine {
       }
     } finally {
       this.inFlight.delete(key);
-      this.publish(runId);
-      this.schedule();
+      // Nothing awaits this promise, so an error escaping here would be an
+      // unhandled rejection and take the whole process down.
+      try {
+        this.publish(runId);
+        this.schedule();
+      } catch (err) {
+        console.error(`failed to schedule after ${key}`, err);
+      }
     }
   }
 

@@ -1,9 +1,10 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, Route, Routes } from 'react-router';
+import { BrowserRouter, Link, NavLink, Route, Routes } from 'react-router';
 import { Empty } from './components.tsx';
 import { useConnection } from './live.ts';
-import { NewPipelinePage } from './pages/NewPipelinePage.tsx';
+import { HistoryPage } from './pages/HistoryPage.tsx';
+import { EditPipelinePage, NewPipelinePage } from './pages/NewPipelinePage.tsx';
 import { PipelinePage } from './pages/PipelinePage.tsx';
 import { PipelinesPage } from './pages/PipelinesPage.tsx';
 import { RunPage } from './pages/RunPage.tsx';
@@ -33,13 +34,21 @@ function App() {
           <span className="brand-mark" aria-hidden="true" />
           Pipeline Runner
         </Link>
+        <nav className="nav" aria-label="Main">
+          <NavLink to="/" end>
+            Pipelines
+          </NavLink>
+          <NavLink to="/history">Run history</NavLink>
+        </nav>
         <ConnectionStatus />
       </header>
       <main className="page">
         <Routes>
           <Route path="/" element={<PipelinesPage />} />
           <Route path="/new" element={<NewPipelinePage />} />
+          <Route path="/history" element={<HistoryPage />} />
           <Route path="/pipelines/:id" element={<PipelinePage />} />
+          <Route path="/pipelines/:id/edit" element={<EditPipelinePage />} />
           <Route path="/runs/:id" element={<RunPage />} />
           <Route
             path="*"

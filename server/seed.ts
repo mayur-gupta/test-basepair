@@ -55,10 +55,12 @@ const EXAMPLES: Array<{ name: string; tasks: TaskDefinition[] }> = [
   },
 ];
 
-export function seedExamples(store: Store): void {
-  if (store.getMeta('seeded')) return;
-  store.transaction(() => {
-    EXAMPLES.forEach((example, i) => store.createPipeline(example.name, example.tasks, Date.now() + i));
+/** Returns the ids of the pipelines it created (none after the first start). */
+export function seedExamples(store: Store): string[] {
+  if (store.getMeta('seeded')) return [];
+  return store.transaction(() => {
+    const ids = EXAMPLES.map((example, i) => store.createPipeline(example.name, example.tasks, Date.now() + i).id);
     store.setMeta('seeded', '1');
+    return ids;
   });
 }

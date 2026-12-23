@@ -1,6 +1,6 @@
 // Entry point: wires the store, engine, API and web UI into one process.
 
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,20 +16,54 @@ const { Engine } = await import('./engine.ts');
 const { defaultHandlers } = await import('./handlers.ts');
 const { createApp, EventHub } = await import('./app.ts');
 const { seedExamples } = await import('./seed.ts');
+const { Scheduler } = await import('./scheduler.ts');
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dev = process.argv.includes('--dev');
 const port = Number(process.env.PORT ?? 3000);
+// Local by default: the API has no login, so it is not offered to the network
+// unless asked for (HOST=0.0.0.0).
+const host = process.env.HOST ?? '127.0.0.1';
 const dataDir = resolve(process.env.DATA_DIR ?? join(root, 'data'));
 const maxConcurrentTasks = Number(process.env.MAX_CONCURRENT_TASKS ?? 4);
 
 mkdirSync(dataDir, { recursive: true });
+
+// Two servers on one database would each think the other's running tasks were
+// interrupted and run them again, so a second one refuses to start.
+const lockFile = join(dataDir, 'server.lock');
+if (existsSync(lockFile)) {
+  const pid = Number(readFileSync(lockFile, 'utf8'));
+  let alive = false;
+  try {
+    alive = pid > 0 && pid !== process.pid && (process.kill(pid, 0), true);
+  } catch (err) {
+    alive = (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+  if (alive) {
+    console.error(
+      `Another Pipeline Runner (process ${pid}) is already using ${dataDir}.\n` +
+        'Stop it first, or start this one with its own data folder: DATA_DIR=./data2 PORT=3001 npm start',
+    );
+    process.exit(1);
+  }
+}
+writeFileSync(lockFile, String(process.pid));
+const releaseLock = () => {
+  try {
+    if (readFileSync(lockFile, 'utf8') === String(process.pid)) rmSync(lockFile);
+  } catch {
+    // Already gone.
+  }
+};
+process.on('exit', releaseLock);
 const store = new Store(join(dataDir, 'pipelines.db'));
-seedExamples(store);
+const seeded = seedExamples(store);
 
 const engine = new Engine(store, defaultHandlers, { maxConcurrentTasks });
 const hub = new EventHub();
-const app = createApp(store, engine, hub);
+const scheduler = new Scheduler(store, engine, (pipeline) => hub.send({ type: 'pipeline.updated', pipeline }));
+const app = createApp(store, engine, hub, scheduler);
 
 if (dev) {
   // One process and one port in development too: Vite runs as middleware.
@@ -48,15 +82,19 @@ if (dev) {
   app.use((req, res, next) => (req.method === 'GET' ? res.sendFile(join(dist, 'index.html')) : next()));
 }
 
-const server = app.listen(port, () => {
+const server = app.listen(port, host, () => {
   const requeued = engine.recover();
   if (requeued > 0) console.log(`Resumed after restart: ${requeued} interrupted task(s) re-queued.`);
+  // On the very first start, run each example once so the run history and
+  // the failure handling can be seen without clicking anything.
+  for (const id of seeded) engine.enqueue(id);
+  scheduler.start();
   console.log(`\n  Pipeline Runner is ready: http://localhost:${port}\n`);
 });
 
 server.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') {
-    console.error(`Port ${port} is already in use. Start with another one, e.g. PORT=3001 npm start`);
+    console.error(`Port ${port} is already in use by another program. Choose a different one, e.g. PORT=3001 npm start`);
   } else {
     console.error(err);
   }

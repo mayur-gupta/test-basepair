@@ -26,17 +26,37 @@ export interface TaskDefinition {
   timeoutMs: number;
 }
 
+/** Runs the pipeline automatically at a fixed interval. */
+export interface Schedule {
+  everySeconds: number;
+  nextRunAt: number;
+}
+
 export interface Pipeline {
   id: string;
   name: string;
   tasks: TaskDefinition[];
   createdAt: number;
+  schedule: Schedule | null;
 }
 
 export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 export type TaskStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled';
 
 export const ACTIVE_RUN_STATUSES: RunStatus[] = ['queued', 'running'];
+
+export type AttemptStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+
+/** One execution attempt of a task. Kept even when the task is retried. */
+export interface TaskAttempt {
+  number: number;
+  status: AttemptStatus;
+  startedAt: number;
+  finishedAt: number | null;
+  error: string | null;
+}
+
+export type RunTrigger = 'manual' | 'schedule';
 
 export interface TaskRun {
   taskId: string;
@@ -52,6 +72,8 @@ export interface TaskRun {
   /** Why the task failed, was skipped, or was cancelled. Also set while retrying. */
   error: string | null;
   output: string | null;
+  /** Every attempt ever made, oldest first, including ones before a "retry failed". */
+  attemptLog: TaskAttempt[];
 }
 
 export interface RunSummary {
@@ -61,6 +83,7 @@ export interface RunSummary {
   /** 1-based, per pipeline. */
   number: number;
   status: RunStatus;
+  trigger: RunTrigger;
   cancelRequested: boolean;
   createdAt: number;
   startedAt: number | null;
@@ -81,10 +104,17 @@ export interface PipelineDetail extends Pipeline {
   runs: RunSummary[];
 }
 
+export interface RunPage {
+  runs: RunSummary[];
+  /** Number of runs matching the filters, across all pages. */
+  total: number;
+}
+
 /** Messages pushed to the browser over the SSE stream. */
 export type ServerEvent =
   | { type: 'run'; run: RunDetail }
   | { type: 'pipeline.created'; pipeline: Pipeline }
+  | { type: 'pipeline.updated'; pipeline: Pipeline }
   | { type: 'pipeline.deleted'; pipelineId: string };
 
 export interface ApiError {

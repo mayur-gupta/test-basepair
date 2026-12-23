@@ -12,8 +12,11 @@ import type {
   Pipeline,
   PipelineListItem,
   RunDetail,
+  RunPage,
   RunStatus,
   RunSummary,
+  RunTrigger,
+  TaskAttempt,
   TaskDefinition,
   TaskRun,
   TaskStatus,
@@ -23,7 +26,10 @@ import type {
 // in index.ts is installed before Node loads the module.
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
 
-const SCHEMA = `
+// Schema changes are appended here and never edited: a database records how
+// many of these it has applied (PRAGMA user_version) and runs the rest on open.
+const MIGRATIONS: string[] = [
+  `
   CREATE TABLE IF NOT EXISTS pipelines (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
@@ -65,11 +71,40 @@ const SCHEMA = `
   );
 
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-`;
+  `,
+  `
+  -- Schedules: run a pipeline every N seconds.
+  ALTER TABLE pipelines ADD COLUMN schedule_every_s INTEGER;
+  ALTER TABLE pipelines ADD COLUMN next_run_at INTEGER;
+
+  ALTER TABLE runs ADD COLUMN triggered_by TEXT NOT NULL DEFAULT 'manual';
+  CREATE INDEX runs_by_created ON runs (created_at);
+
+  -- One row per execution attempt, so earlier failures stay visible after a
+  -- retry succeeds or a failed run is resumed.
+  CREATE TABLE task_attempts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id       TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    task_id      TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    started_at   INTEGER NOT NULL,
+    finished_at  INTEGER,
+    error        TEXT
+  );
+  CREATE INDEX task_attempts_by_run ON task_attempts (run_id, id);
+  `,
+];
 
 type Row = Record<string, any>;
 
 const newId = () => randomBytes(6).toString('base64url');
+
+export interface RunFilter {
+  status?: RunStatus;
+  pipelineId?: string;
+  limit: number;
+  offset: number;
+}
 
 export class Store {
   private db: Database;
@@ -77,7 +112,17 @@ export class Store {
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-    this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  private migrate(): void {
+    const applied = Number(this.get('PRAGMA user_version')!.user_version);
+    MIGRATIONS.slice(applied).forEach((sql, i) => {
+      this.transaction(() => {
+        this.db.exec(sql);
+        this.db.exec(`PRAGMA user_version = ${applied + i + 1}`);
+      });
+    });
   }
 
   close(): void {
@@ -97,9 +142,13 @@ export class Store {
     return Number(this.db.prepare(sql).run(...params).changes) > 0;
   }
 
-  /** All-or-nothing: either every write in `fn` lands, or none does. */
+  private depth = 0;
+
+  /** All-or-nothing: either every write in `fn` lands, or none does. Nestable. */
   transaction<T>(fn: () => T): T {
+    if (this.depth > 0) return fn();
     this.db.exec('BEGIN IMMEDIATE');
+    this.depth++;
     try {
       const result = fn();
       this.db.exec('COMMIT');
@@ -107,6 +156,8 @@ export class Store {
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
+    } finally {
+      this.depth--;
     }
   }
 
@@ -123,7 +174,7 @@ export class Store {
   // ---- pipelines --------------------------------------------------------
 
   createPipeline(name: string, tasks: TaskDefinition[], now: number): Pipeline {
-    const pipeline: Pipeline = { id: newId(), name, tasks, createdAt: now };
+    const pipeline: Pipeline = { id: newId(), name, tasks, createdAt: now, schedule: null };
     this.run(
       'INSERT INTO pipelines (id, name, tasks, created_at) VALUES (?, ?, ?, ?)',
       pipeline.id,
@@ -132,6 +183,26 @@ export class Store {
       now,
     );
     return pipeline;
+  }
+
+  /** Replaces the definition. Existing runs keep the graph they started with. */
+  updatePipeline(id: string, name: string, tasks: TaskDefinition[]): Pipeline | null {
+    this.run('UPDATE pipelines SET name = ?, tasks = ? WHERE id = ?', name, JSON.stringify(tasks), id);
+    return this.getPipeline(id);
+  }
+
+  /** `everySeconds = null` turns the schedule off. */
+  setSchedule(id: string, everySeconds: number | null, nextRunAt: number | null): Pipeline | null {
+    this.run('UPDATE pipelines SET schedule_every_s = ?, next_run_at = ? WHERE id = ?', everySeconds, nextRunAt, id);
+    return this.getPipeline(id);
+  }
+
+  /** Scheduled pipelines whose next run time has passed. */
+  duePipelines(now: number): Pipeline[] {
+    return this.all(
+      'SELECT * FROM pipelines WHERE schedule_every_s IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at',
+      now,
+    ).map(toPipeline);
   }
 
   getPipeline(id: string): Pipeline | null {
@@ -162,16 +233,17 @@ export class Store {
 
   // ---- runs -------------------------------------------------------------
 
-  createRun(pipeline: Pipeline, now: number): RunDetail {
+  createRun(pipeline: Pipeline, now: number, trigger: RunTrigger = 'manual'): RunDetail {
     const id = newId();
     this.transaction(() => {
       const next = this.get('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM runs WHERE pipeline_id = ?', pipeline.id);
       this.run(
-        "INSERT INTO runs (id, pipeline_id, number, status, created_at) VALUES (?, ?, ?, 'queued', ?)",
+        "INSERT INTO runs (id, pipeline_id, number, status, created_at, triggered_by) VALUES (?, ?, ?, 'queued', ?, ?)",
         id,
         pipeline.id,
         Number(next!.n),
         now,
+        trigger,
       );
       pipeline.tasks.forEach((task, position) => {
         this.run(
@@ -206,6 +278,7 @@ export class Store {
       pipelineName: row.pipeline_name,
       number: Number(row.number),
       status: row.status,
+      trigger: row.triggered_by,
       cancelRequested: !!row.cancel_requested,
       createdAt: Number(row.created_at),
       startedAt: nullableNumber(row.started_at),
@@ -217,7 +290,22 @@ export class Store {
   getRun(id: string): RunDetail | null {
     const row = this.get(`${Store.RUN_SELECT} WHERE runs.id = ?`, id);
     if (!row) return null;
-    const tasks = this.all('SELECT * FROM task_runs WHERE run_id = ? ORDER BY position', id).map(toTaskRun);
+
+    const attempts = new Map<string, TaskAttempt[]>();
+    for (const a of this.all('SELECT * FROM task_attempts WHERE run_id = ? ORDER BY id', id)) {
+      const list = attempts.get(a.task_id) ?? [];
+      list.push({
+        number: list.length + 1,
+        status: a.status,
+        startedAt: Number(a.started_at),
+        finishedAt: nullableNumber(a.finished_at),
+        error: a.error ?? null,
+      });
+      attempts.set(a.task_id, list);
+    }
+    const tasks = this.all('SELECT * FROM task_runs WHERE run_id = ? ORDER BY position', id).map((t) =>
+      toTaskRun(t, attempts.get(t.task_id) ?? []),
+    );
     return { ...this.toSummary(row), tasks };
   }
 
@@ -225,6 +313,29 @@ export class Store {
     return this.all(`${Store.RUN_SELECT} WHERE runs.pipeline_id = ? ORDER BY runs.number DESC LIMIT ?`, pipelineId, limit).map(
       (row) => this.toSummary(row),
     );
+  }
+
+  /** Runs across all pipelines, newest first. */
+  searchRuns(filter: RunFilter): RunPage {
+    const where: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter.status) {
+      where.push('runs.status = ?');
+      params.push(filter.status);
+    }
+    if (filter.pipelineId) {
+      where.push('runs.pipeline_id = ?');
+      params.push(filter.pipelineId);
+    }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = Number(this.get(`SELECT COUNT(*) AS n FROM runs ${clause}`, ...params)!.n);
+    const runs = this.all(
+      `${Store.RUN_SELECT} ${clause} ORDER BY runs.created_at DESC, runs.rowid DESC LIMIT ? OFFSET ?`,
+      ...params,
+      filter.limit,
+      filter.offset,
+    ).map((row) => this.toSummary(row));
+    return { runs, total };
   }
 
   /** Queued and running runs, oldest first: this ordering is the queue. */
@@ -235,7 +346,11 @@ export class Store {
   }
 
   markRunRunning(runId: string, now: number): boolean {
-    return this.run("UPDATE runs SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'", now, runId);
+    return this.run(
+      "UPDATE runs SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ? AND status = 'queued'",
+      now,
+      runId,
+    );
   }
 
   finishRun(runId: string, status: RunStatus, now: number): boolean {
@@ -261,6 +376,29 @@ export class Store {
         this.run(
           "UPDATE task_runs SET status = 'cancelled', finished_at = ?, error = 'Run was cancelled before this task started.' WHERE run_id = ? AND status = 'pending'",
           now,
+          runId,
+        );
+      }
+      return applied;
+    });
+  }
+
+  /**
+   * Puts a failed or cancelled run back in the queue. Tasks that succeeded
+   * keep their result; everything else starts over with a fresh retry budget.
+   */
+  requeueUnfinishedTasks(runId: string): boolean {
+    return this.transaction(() => {
+      const applied = this.run(
+        `UPDATE runs SET status = 'queued', cancel_requested = 0, finished_at = NULL
+         WHERE id = ? AND status IN ('failed', 'cancelled')`,
+        runId,
+      );
+      if (applied) {
+        this.run(
+          `UPDATE task_runs
+           SET status = 'pending', attempts = 0, started_at = NULL, finished_at = NULL, error = NULL, output = NULL
+           WHERE run_id = ? AND status IN ('failed', 'skipped', 'cancelled')`,
           runId,
         );
       }
@@ -322,21 +460,54 @@ export class Store {
     );
   }
 
+  // ---- attempt log ------------------------------------------------------
+
+  beginAttempt(runId: string, taskId: string, now: number): number {
+    const result = this.db
+      .prepare("INSERT INTO task_attempts (run_id, task_id, status, started_at) VALUES (?, ?, 'running', ?)")
+      .run(runId, taskId, now);
+    return Number(result.lastInsertRowid);
+  }
+
+  endAttempt(attemptId: number, status: 'succeeded' | 'failed' | 'cancelled', error: string | null, now: number): void {
+    this.run(
+      "UPDATE task_attempts SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'running'",
+      status,
+      now,
+      error,
+      attemptId,
+    );
+  }
+
   /**
    * After a restart nothing is actually executing, so any task still marked
    * "running" was cut off mid-attempt. Put those back in the queue; the
    * interrupted attempt does not count against the retry budget.
    */
-  requeueInterruptedTasks(): number {
-    const result = this.db
-      .prepare(
-        `UPDATE task_runs
-         SET status = 'pending', attempts = MAX(attempts - 1, 0),
-             error = 'Interrupted by a server restart; re-queued.'
+  requeueInterruptedTasks(now: number): number {
+    return this.transaction(() => {
+      this.run(
+        `UPDATE task_attempts SET status = 'interrupted', finished_at = ?, error = 'Interrupted by a server restart.'
          WHERE status = 'running'`,
-      )
-      .run();
-    return Number(result.changes);
+        now,
+      );
+      // A run the user cancelled must not start working again.
+      this.run(
+        `UPDATE task_runs SET status = 'cancelled', finished_at = ?, error = 'Cancelled while running.'
+         WHERE status IN ('running', 'pending')
+           AND run_id IN (SELECT id FROM runs WHERE cancel_requested = 1 AND status IN ('queued', 'running'))`,
+        now,
+      );
+      const result = this.db
+        .prepare(
+          `UPDATE task_runs
+           SET status = 'pending', attempts = MAX(attempts - 1, 0),
+               error = 'Interrupted by a server restart; re-queued.'
+           WHERE status = 'running'`,
+        )
+        .run();
+      return Number(result.changes);
+    });
   }
 }
 
@@ -345,10 +516,19 @@ function nullableNumber(value: unknown): number | null {
 }
 
 function toPipeline(row: Row): Pipeline {
-  return { id: row.id, name: row.name, tasks: JSON.parse(row.tasks), createdAt: Number(row.created_at) };
+  return {
+    id: row.id,
+    name: row.name,
+    tasks: JSON.parse(row.tasks),
+    createdAt: Number(row.created_at),
+    schedule:
+      row.schedule_every_s === null || row.schedule_every_s === undefined
+        ? null
+        : { everySeconds: Number(row.schedule_every_s), nextRunAt: Number(row.next_run_at) },
+  };
 }
 
-function toTaskRun(row: Row): TaskRun {
+function toTaskRun(row: Row, attemptLog: TaskAttempt[]): TaskRun {
   return {
     taskId: row.task_id,
     type: row.type,
@@ -362,5 +542,6 @@ function toTaskRun(row: Row): TaskRun {
     finishedAt: nullableNumber(row.finished_at),
     error: row.error ?? null,
     output: row.output ?? null,
+    attemptLog,
   };
 }
