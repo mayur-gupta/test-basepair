@@ -34,7 +34,9 @@ One server per data folder: a second copy pointed at the same folder refuses to 
 
 ## Using it
 
-- **Pipelines** (home page): every pipeline with its latest run's status, a per-status progress bar, when it started and how long it took. **Run** queues a new execution without leaving the page, **Cancel run** appears while a run is in progress, and **Delete** removes the pipeline and its history after a confirmation.
+Navigation is in the bar on the left, with a light, dark or automatic colour theme switch at the bottom. State is always shown as a colour plus a symbol, never colour alone. The two fonts are bundled with the app, so it still works offline.
+
+- **Pipelines** (home page): every pipeline with its latest run's status, a per-status progress bar, when it started and how long it took, and a strip of its last 14 runs so a streak of failures stands out (each mark opens that run). **Run** queues a new execution without leaving the page, **Cancel run** appears while a run is in progress, and **Delete** removes the pipeline and its history after a confirmation.
 - **New pipeline**: name it, add tasks, and for each task pick which tasks it runs after. A graph preview updates as you type, and problems (missing ids, duplicate ids, dependency cycles) are listed before anything is saved. "Fill with an example" gives a working starting point.
 - **Pipeline page**: the task graph, the definition, and the run history, with the same run, cancel and delete actions. It also shows the success rate, the average duration of successful runs and the last failure, and has:
   - **Edit**: change the name or tasks. Runs that already exist keep the tasks they started with.

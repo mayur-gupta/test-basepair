@@ -14,7 +14,7 @@ export interface DagNode {
   status?: TaskStatus;
 }
 
-const NODE_W = 184;
+const NODE_W = 172;
 const NODE_H = 44;
 const LANE_H = 10;
 const GAP_X = 56;
@@ -158,7 +158,7 @@ export function Dag({
           const { x, y } = at.get(node.id)!;
           const status = node.status;
           const label = (node.label ?? node.id) || '(unnamed)';
-          const max = status ? 17 : 20;
+          const max = status ? 15 : 17;
           return (
             <g
               key={node.id}

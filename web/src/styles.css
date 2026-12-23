@@ -287,7 +287,7 @@ p {
 
 .page {
   width: 100%;
-  max-width: 1200px;
+  max-width: 1280px;
   margin: 0 auto;
   padding: 34px 40px 56px;
 }
@@ -652,6 +652,8 @@ a.strip-tick:focus-visible {
 }
 .pipe .actions {
   grid-area: actions;
+  /* Wide enough for all three buttons, so the columns line up down the list. */
+  min-width: 244px;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -667,6 +669,9 @@ a.strip-tick:focus-visible {
     grid-template-areas:
       'main actions'
       'latest strip';
+  }
+  .pipe .actions {
+    min-width: 0;
   }
 }
 
