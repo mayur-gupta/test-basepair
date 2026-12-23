@@ -4,7 +4,7 @@ A small workflow automation system. A pipeline is a directed graph of tasks; you
 
 ## Run it
 
-Requires Node.js 22.13 or newer. Nothing else: no database server, no Docker, no native build step.
+Requires Node.js 22.13 or newer. Nothing else: no database server, no native build step. (Or run it in Docker, below, which needs no Node.js.)
 
 ```
 npm start
@@ -29,6 +29,16 @@ Other commands:
 | `npm run typecheck` | TypeScript check of server, shared code, tests and UI |
 
 Settings are environment variables: `PORT` (default 3000), `HOST` (default `127.0.0.1`, so the app is reachable from this machine only), `DATA_DIR` (default `./data`), `MAX_CONCURRENT_TASKS` (default 4), `SECRETS_KEY` (optional; see Secrets below), `ALLOWED_HOSTS` (optional; see "Local only, no login" below). To start from scratch, stop the server and delete `./data`.
+
+### In Docker
+
+```
+docker compose up --build
+```
+
+Then open http://localhost:3000. For another port: `PORT=3001 docker compose up --build` (PowerShell: `$env:PORT=3001; docker compose up --build`). The start-up line in the container log always says port 3000, which is the port inside the container.
+
+The database and the secrets key live in a Docker volume (`pipeline-data`), so they survive `docker compose down`; `docker compose down -v` deletes them. The port is published to this machine only, and the API answers only to `localhost` and `127.0.0.1`; to reach it under another name, set `ALLOWED_HOSTS` and change the port mapping in `compose.yaml`. An HTTP task that calls `localhost` reaches the container itself, not your machine: use `host.docker.internal` for services on your machine.
 
 One server per data folder: a second copy pointed at the same folder refuses to start. To run two side by side, give each its own, e.g. `DATA_DIR=./data2 PORT=3001 npm start`.
 

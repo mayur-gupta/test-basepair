@@ -1,0 +1,10 @@
+.git
+node_modules
+web/dist
+data
+test
+*.log
+.env
+README.md
+Dockerfile
+compose.yaml

@@ -1,0 +1,15 @@
+# docker compose up --build, then open http://localhost:3000
+# Another port: PORT=3001 docker compose up --build
+
+services:
+  pipeline-runner:
+    build: .
+    ports:
+      # This machine only: the app has no login.
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      - pipeline-data:/data
+    restart: unless-stopped
+
+volumes:
+  pipeline-data:
