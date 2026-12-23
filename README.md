@@ -36,7 +36,7 @@ npm start
 
 Then open http://localhost:3000.
 
-On the first run this installs dependencies, builds the web UI, creates the SQLite database in `./data`, adds three example pipelines, and runs each of them once so there is run history to look at straight away:
+On the first run this installs dependencies (which needs internet access), builds the web UI, creates the SQLite database in `./data`, adds three example pipelines, and runs each of them once so there is run history to look at straight away:
 
 | Example | What it shows |
 | --- | --- |
@@ -55,6 +55,8 @@ Other commands:
 
 Settings are environment variables: `PORT` (default 3000), `HOST` (default `127.0.0.1`, so the app is reachable from this machine only), `DATA_DIR` (default `./data`), `MAX_CONCURRENT_TASKS` (default 4), `SECRETS_KEY` (optional; see Secrets below), `ALLOWED_HOSTS` (optional; see "Local only, no login" below). To start from scratch, stop the server and delete `./data`.
 
+One server per data folder: a second copy pointed at the same folder refuses to start. To run two side by side, give each its own, e.g. `DATA_DIR=./data2 PORT=3001 npm start`.
+
 ### In Docker
 
 ```
@@ -64,8 +66,6 @@ docker compose up --build
 Then open http://localhost:3000. For another port: `PORT=3001 docker compose up --build` (PowerShell: `$env:PORT=3001; docker compose up --build`). The start-up line in the container log always says port 3000, which is the port inside the container.
 
 The database and the secrets key live in a Docker volume (`pipeline-data`), so they survive `docker compose down`; `docker compose down -v` deletes them. The port is published to this machine only, and the API answers only to `localhost` and `127.0.0.1`; to reach it under another name, set `ALLOWED_HOSTS` and change the port mapping in `compose.yaml`. An HTTP task that calls `localhost` reaches the container itself, not your machine: use `host.docker.internal` for services on your machine.
-
-One server per data folder: a second copy pointed at the same folder refuses to start. To run two side by side, give each its own, e.g. `DATA_DIR=./data2 PORT=3001 npm start`.
 
 ## Using it
 
@@ -139,7 +139,7 @@ One Node process serves the API, the event stream and the UI.
 
 **Queueing.** Active runs are processed oldest first, so earlier runs get free slots before later ones. A run stays `queued` until its first task starts.
 
-**Live updates.** The browser holds one server-sent-events connection. Every state change publishes a full snapshot of the affected run, with the status it had before the change, so a filtered list can tell a run that just started matching from one that matched all along; pages fold those into what they fetched. On reconnect, pages refetch, which covers anything missed while disconnected. The header shows whether the connection is live.
+**Live updates.** The browser holds one server-sent-events connection. Every state change publishes a full snapshot of the affected run, with the status it had before the change, so a filtered list can tell a run that just started matching from one that matched all along; pages fold those into what they fetched. On reconnect, pages refetch, which covers anything missed while disconnected. The navigation bar shows whether the connection is live.
 
 ### Failure handling
 
@@ -240,11 +240,11 @@ With no login, the browser is what keeps other websites away from the API, so th
 
 **Retry backoff holds a worker slot.** Simple, and bounded by the short backoff. A heavily loaded system would release the slot and re-queue instead.
 
-**Scheduling reads the database on every pass.** Clear and correct at this scale; with thousands of concurrent runs it would need an in-memory index of ready tasks. Likewise the pipeline list and the history page run one extra query per row. A pipeline's own page shows its latest 50 runs and bases its success rate on those; the run history page pages through all of them.
+**Scheduling reads the database on every pass.** Clear and correct at this scale; with thousands of concurrent runs it would need an in-memory index of ready tasks. Likewise the pipeline list and the history page run a few extra queries per row. A pipeline's own page shows its latest 50 runs and bases its success rate on those; the run history page pages through all of them.
 
 **No accounts.** "My pipelines" is everything in this instance.
 
-**Tests cover the server in depth and the UI only along its main path.** The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, the API over real HTTP (every endpoint except the event stream), and which callers the API refuses. Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). In the browser, two automated tests cover the brief's main path: define a pipeline in the form, run it from the UI, see it go from running to succeeded without a reload, and see a failed run report its error and its skipped tasks. The rules that keep the run history list current are tested as plain functions. Everything else in the UI (cancel, schedules, webhooks, secrets, a server kill mid-run, reconnection) was checked by hand. CI runs the typecheck, the server tests, the build and the browser tests on every push.
+**Tests cover the server in depth and the UI only along its main path.** The engine is where the subtle bugs live (ordering, concurrency limit, skip propagation, retries, timeouts, cancellation, crash recovery, queue order), and those are tested, along with retry-from-failure, schedules, history search, database upgrades, cron, expressions, secret encryption and redaction, the HTTP task against a local test server, the API over real HTTP (every endpoint except the event stream), and which callers the API refuses. Not covered by tests: the event stream and startup wiring (the single-server lock, key file creation, shutdown). In the browser, two automated tests cover the brief's main path: define a pipeline in the form, run it from the UI, see it go from running to succeeded without a reload, and see a failed run report its error and its skipped tasks. The rules that keep the run history list current are tested as plain functions. Everything else in the UI (cancel, schedules, webhooks, secrets, a server kill mid-run, reconnection) was checked by hand. CI runs the typecheck, the server tests, the build and the browser tests on every push to `main` and on every pull request.
 
 **The graph view is a simple layered layout.** It orders nodes to reduce crossings and routes long edges around boxes, but it will not untangle a large dense graph, and there is no zoom or pan.
 
@@ -255,7 +255,7 @@ In the order I would do them if this were going to production:
 1. **Accounts and permissions.** Everything else on a shared server depends on it: who may see, run and edit which pipelines, and an audit trail of who did what. Secrets would be scoped to a user or team rather than shared by all pipelines.
 2. **Workers in their own processes.** Today the server and the workers are one process, so a heavy task slows the UI and a crash stops everything. The engine already keeps all its state in the database, which is the property this needs: workers would claim tasks with the same guarded writes, and a lease with a heartbeat would replace "nothing is running after a restart".
 3. **Postgres in place of SQLite**, once there is more than one process writing. `server/store.ts` is the only module that touches the database, so the change is contained there.
-4. **Retention.** Nothing prunes old runs, and a 10-second schedule writes about 8,600 a day. A per-pipeline "keep the last N runs or N days" setting, plus archiving a pipeline in place of deleting it with its history.
+4. **Retention.** Nothing prunes old runs, and a 10-second schedule (the shortest the API accepts) writes about 8,600 a day. A per-pipeline "keep the last N runs or N days" setting, plus archiving a pipeline in place of deleting it with its history.
 5. **Smaller live events.** Each event carries the whole run. Sending only what changed, and fetching task responses on demand, would matter for large pipelines.
 6. **More control over failure.** A task that runs even when something upstream failed (cleanup, notification), a limit on how much of the worker pool one pipeline may take, and idempotency keys so that a retried HTTP task is safe to repeat.
 7. **Task types that do real work.** A container or script task with resource limits. The handler interface is one function per type, but running arbitrary code safely is its own project.
